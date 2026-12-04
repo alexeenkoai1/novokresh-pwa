@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ru" data-platform="android">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#122b27">
+  <meta name="description" content="Лекции, позиции А. В. Новокрещёнова, карточки и билеты по государственному и муниципальному управлению.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Перед парой">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Перед парой · Новокрещёнов</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./assets/icons/brand.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./assets/icons/apple-touch-180.png">
+  <link rel="preload" href="./assets/manrope-800.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="./app.css">
+  <link rel="stylesheet" href="./platform.css">
+  <script type="module" src="./app.mjs"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">К содержанию</a>
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <a class="wordmark" href="#home"><img alt="" src="./assets/icons/brand.svg" width="36" height="36"><span>Перед парой</span></a>
+      <div class="topbar-tools" id="topbar-tools"></div>
+    </div>
+  </header>
+  <main class="shell main" id="main" tabindex="-1" data-page="home">
+    <div class="page-heading"><h1>Проверяем материалы курса</h1><p role="status">Загрузка…</p></div>
+    <div class="loading-placeholder" aria-hidden="true"></div>
+    <noscript><p>Для интерактивных занятий включите JavaScript в браузере.</p></noscript>
+  </main>
+  <div class="nav-host" id="navigation"></div>
+  <dialog class="preferences" id="preferences" aria-labelledby="preferences-title"></dialog>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

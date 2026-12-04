@@ -1,0 +1,699 @@
+import { icon } from './icons.mjs';
+import { bindCardSwipe } from './swipe.mjs';
+import {
+  TOPICS, SOURCE_TYPES, loadCorpus, readProgress, saveProgress, localDay, currentStreak,
+  award, dueCards, rateCard, recordAnswer, shuffle, matches, numberForm,
+} from './study.mjs';
+
+const main = document.querySelector('#main');
+const navigation = document.querySelector('#navigation');
+const tools = document.querySelector('#topbar-tools');
+const dialog = document.querySelector('#preferences');
+const toast = document.querySelector('#toast');
+const state = readProgress();
+const library = { view: 'topics', topic: 'all', query: '' };
+const tabs = [
+  ['home', 'Главная'], ['library', 'Материалы'], ['practice', 'Практика'], ['progress', 'Прогресс'],
+];
+const tabFor = { lesson: 'library', source: 'library', audio: 'library', cards: 'practice', quiz: 'practice', tickets: 'practice' };
+const correctForms = ['верный ответ', 'верных ответа', 'верных ответов'];
+const dayForms = ['день', 'дня', 'дней'];
+const lessonForms = ['занятие', 'занятия', 'занятий'];
+const cardForms = ['карточка', 'карточки', 'карточек'];
+const questionForms = ['вопрос', 'вопроса', 'вопросов'];
+const allPages = new Set([...tabs.map(([page]) => page), ...Object.keys(tabFor)]);
+const name = 'Новокрещёнов';
+let corpus;
+let current = { page: 'home', id: '' };
+let installPrompt;
+let sw;
+let offlineReady = false;
+let toastTimer;
+let cleanSwipe;
+let audioObjectUrl;
+let speechActive = false;
+let speechUtterance;
+let pendingFocus = '';
+
+const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+})[char]);
+const link = (page, id = '') => `#${page}${id ? `/${encodeURIComponent(id)}` : ''}`;
+const itemCount = (number, forms) => `${number} ${numberForm(number, forms)}`;
+const topicName = key => TOPICS[key]?.name ?? 'Курс';
+const attr = (kind, value) => `data-${kind}="${esc(value)}"`;
+const isInstalled = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+
+function parseRoute() {
+  const [page, id] = location.hash.slice(1).split('/');
+  if (!allPages.has(page)) return { page: 'home', id: '' };
+  try { return { page, id: decodeURIComponent(id ?? '') }; } catch { return { page, id: '' }; }
+}
+
+function go(page, id = '') {
+  const hash = link(page, id);
+  if (hash === location.hash) showPage();
+  else location.hash = hash;
+}
+
+function persist() {
+  if (!saveProgress(state)) notify('Браузер ограничил сохранение. Прогресс доступен в этой вкладке.');
+}
+
+function notify(message) {
+  clearTimeout(toastTimer);
+  toast.textContent = message;
+  toast.dataset.visible = 'true';
+  toastTimer = setTimeout(() => { delete toast.dataset.visible; }, 3400);
+}
+
+function setPlatform() {
+  const apple = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.platform) && navigator.maxTouchPoints > 1);
+  document.documentElement.dataset.platform = state.settings.platform === 'auto' ? (apple ? 'ios' : 'android') : state.settings.platform;
+  document.documentElement.dataset.transparency = state.settings.transparency ? 'system' : 'solid';
+}
+
+function navItem(page, label) {
+  return `<a class="nav-item" data-nav="${page}" href="${link(page)}"><span class="nav-icon">${icon(page)}</span><span class="nav-label">${label}</span></a>`;
+}
+
+function renderChrome() {
+  if (!navigation.firstElementChild) {
+    navigation.innerHTML = `<nav class="bottom-nav" aria-label="Разделы">${tabs.map(([id, label]) => navItem(id, label)).join('')}</nav>`;
+  }
+  const active = tabFor[current.page] ?? current.page;
+  const nav = navigation.firstElementChild;
+  nav.dataset.activeIndex = tabs.findIndex(([page]) => page === active);
+  for (const item of nav.querySelectorAll('a')) {
+    const chosen = item.dataset.nav === active;
+    if (item.hasAttribute('aria-current') === chosen) continue;
+    if (chosen) item.setAttribute('aria-current', 'page');
+    else item.removeAttribute('aria-current');
+    item.querySelector('.nav-icon').innerHTML = icon(item.dataset.nav, { filled: chosen });
+  }
+  const status = !navigator.onLine ? '<span class="network-status"><span aria-hidden="true"></span>Офлайн</span>' : '';
+  const install = isInstalled() ? '' : `<button class="install-button" data-action="install" aria-label="Установить приложение">${icon('download', { size: 19 })}<span>Установить</span></button>`;
+  tools.innerHTML = `${status}${install}${iconButton('settings', 'Настройки', 'settings')}`;
+}
+
+function iconButton(symbol, title, action, id = '', extra = '') {
+  return `<button type="button" class="icon-button" ${attr('action', action)} ${id ? attr('id', id) : ''} aria-label="${esc(title)}" ${extra}>${icon(symbol)}</button>`;
+}
+
+function pageHeading(title, description = '', back = '') {
+  return `<div class="page-heading">${back ? `<a class="back-link" href="${back}">${icon('arrow-left', { size: 20 })} Назад</a>` : ''}<h1>${esc(title)}</h1>${description ? `<p>${esc(description)}</p>` : ''}</div>`;
+}
+
+function sectionHeading(title, label = '', url = '') {
+  return `<div class="section-heading"><h2>${esc(title)}</h2>${label ? `<a class="text-link" href="${url}">${esc(label)}${icon('chevron-right', { size: 19 })}</a>` : ''}</div>`;
+}
+
+function reference(ref, prefix = '') {
+  const source = corpus.source.get(ref?.sourceId);
+  if (!source) return '';
+  return `<a class="reference" href="${link(source.kind === 'audio' ? 'audio' : 'source', source.id)}">${icon('source', { size: 16 })}<span>${esc(prefix)}${esc(source.title)}${ref.at ? ` · ${esc(ref.at)}` : ''}</span></a>`;
+}
+
+function empty(title, detail, action = '') {
+  return `<div class="empty-state"><h2>${esc(title)}</h2><p>${esc(detail)}</p>${action}</div>`;
+}
+
+function bar(value, total, label) {
+  return `<progress class="study-bar" value="${value}" max="${Math.max(1, total)}" aria-label="${esc(label)}"></progress>`;
+}
+
+function nextLesson() {
+  const uncompleted = corpus.lessons.find(item => !state.lessons[item.id]);
+  return corpus.lesson.get(state.lastLesson && !state.lessons[state.lastLesson] ? state.lastLesson : '') ?? uncompleted ?? corpus.lessons[0];
+}
+
+function metric(symbol, value, label, tone = '') {
+  return `<div class="metric ${tone}"><strong>${icon(symbol, { size: 21 })}<span>${value}</span></strong><span>${esc(label)}</span></div>`;
+}
+
+function metrics() {
+  const lessons = Object.keys(state.lessons).filter(id => corpus.lesson.has(id)).length;
+  const streak = currentStreak(state);
+  return `<div class="metrics">${metric('book', `${lessons}<span class="metric-total"> / ${corpus.lessons.length}</span>`, 'занятий')}${metric('bolt', state.score, 'очков', 'lime')}${metric('flame', streak, numberForm(streak, dayForms) + ' подряд', 'amber')}</div>`;
+}
+
+function reviewLabel(fallback) {
+  const available = dueCards(corpus.cards, state);
+  const scheduled = available.filter(card => state.reviews[card.id]).length;
+  if (scheduled) return `${scheduled} к повтору`;
+  return available.length ? 'Новые карточки' : fallback;
+}
+
+function fastTile(action, symbol, title, detail, color, href = '') {
+  const body = `<span class="mode-icon ${color}">${icon(symbol, { size: 24 })}</span><strong>${esc(title)}</strong><span>${esc(detail)}</span>`;
+  return href ? `<a class="mode-tile" href="${href}">${body}</a>` : `<button type="button" class="mode-tile" ${attr('action', action)}>${body}</button>`;
+}
+
+function home() {
+  const lesson = nextLesson();
+  const resume = lesson?.id === state.lastLesson && !state.lessons[lesson.id];
+  const quizResume = state.sessions.quiz && !state.sessions.quiz.finished;
+  return `${pageHeading(name, 'Государственное и муниципальное управление')}
+    ${lesson ? `<section class="hero" aria-labelledby="hero-title">
+      <img class="hero-art" src="./assets/notebook.webp" alt="" decoding="async" fetchpriority="high">
+      <div class="hero-body"><span class="hero-time">${icon('clock', { size: 17 })} ${lesson.minutes} мин</span><h2 id="hero-title">${esc(lesson.title)}</h2>
+      <a class="button primary hero-button" href="${link('lesson', lesson.id)}">${resume ? 'Продолжить' : state.lessons[lesson.id] ? 'Открыть занятие' : 'Начать занятие'}${icon('arrow-right', { size: 20 })}</a></div>
+    </section>` : ''}
+    <section class="app-section" aria-labelledby="modes-title"><div class="section-heading"><h2 id="modes-title">Быстрые режимы</h2></div>
+      <div class="mode-grid">${fastTile('start-quiz', 'bolt', 'Блиц', quizResume ? 'Продолжить' : '5 вопросов', 'lime')}${fastTile('start-cards', 'layers', 'Карточки', reviewLabel('Вспомнить'), 'mint')}${fastTile('', 'list', 'Билеты', 'К экзамену', 'lavender', link('tickets'))}</div>
+    </section>
+    <section class="app-section">${sectionHeading('Ваш прогресс', 'Подробнее', link('progress'))}${metrics()}</section>`;
+}
+
+function sourceKind(source) {
+  const duration = source.duration ? ` · ${Math.max(1, Math.round(source.duration / 60))} мин` : '';
+  return `${SOURCE_TYPES[source.kind] ?? 'Источник'}${source.year ? ` · ${source.year}` : ''}${duration}`;
+}
+
+function row({ href, symbol, title, detail, color = 'mint', end }) {
+  return `<a class="list-row" href="${href}"><span class="row-icon ${color}">${icon(symbol, { size: 22 })}</span><span class="row-text"><strong>${esc(title)}</strong><small>${esc(detail)}</small></span><span class="row-end">${icon(end ?? 'chevron-right', { size: 21 })}</span></a>`;
+}
+
+function lessonRow(lesson) {
+  return row({ href: link('lesson', lesson.id), symbol: TOPICS[lesson.topic]?.icon ?? 'book', title: lesson.title,
+    detail: `${topicName(lesson.topic)} · ${lesson.minutes} мин`, end: state.lessons[lesson.id] ? 'check' : 'chevron-right' });
+}
+
+function sourceRow(source) {
+  const audio = source.kind === 'audio';
+  return row({ href: link(audio ? 'audio' : 'source', source.id), symbol: audio ? 'headphones' : 'book', title: source.title,
+    detail: `${sourceKind(source)}${audio || !source.byline ? '' : ` · ${source.byline}`}`, color: audio ? 'lavender' : 'mint' });
+}
+
+function libraryResults() {
+  const { query, topic, view } = library;
+  const findSource = source => matches(query, source.title, source.file, source.byline, source.note, source.chapters?.map(chapter => [chapter.title, chapter.summary]));
+  if (view === 'source' || view === 'audio') {
+    const results = corpus.sources.filter(source => (view === 'audio' ? source.kind === 'audio' : source.kind !== 'audio') && findSource(source));
+    return results.length ? `<div class="list-stack">${results.map(sourceRow).join('')}</div>` : empty('Совпадений нет', 'Попробуйте сократить запрос.');
+  }
+  const results = corpus.lessons.filter(lesson => (topic === 'all' || lesson.topic === topic) &&
+    matches(query, topicName(lesson.topic), lesson.title, lesson.description, lesson.points.map(point => [point.title, point.text, corpus.source.get(point.ref.sourceId)?.byline])));
+  if (view === 'stances') {
+    const points = results.flatMap(lesson => lesson.points.filter(point => point.stance && matches(query, lesson.title, point.title, point.text, corpus.source.get(point.ref.sourceId)?.byline)));
+    return points.length ? `<div class="point-stack">${points.map(point => `<article class="point stance"><h2>${esc(point.title)}</h2><p>${esc(point.text)}</p>${reference(point.ref)}</article>`).join('')}</div>` : empty('Совпадений нет', 'Выберите другую тему или измените запрос.');
+  }
+  const selected = view === 'saved' ? results.filter(lesson => state.bookmarks.includes(lesson.id)) : results;
+  if (selected.length) return `<div class="list-stack">${selected.map(lessonRow).join('')}</div>`;
+  return view === 'saved' && !state.bookmarks.length ? empty('Закладок пока нет', 'Откройте занятие и нажмите на значок закладки вверху.') : empty('Совпадений нет', 'Выберите другую тему или измените запрос.');
+}
+
+function filter(kind, active, values) {
+  return values.map(([id, label]) => `<button type="button" class="filter-chip" ${attr('action', kind)} ${attr('id', id)} aria-pressed="${id === active}">${esc(label)}</button>`).join('');
+}
+
+function libraryPage() {
+  const views = [['topics', 'Темы'], ['stances', 'Позиции автора'], ['audio', 'Аудио'], ['source', 'Источники'], ['saved', 'Закладки']];
+  const showTopics = ['topics', 'stances', 'saved'].includes(library.view);
+  return `${pageHeading('Материалы', 'Конспекты лекций, статьи и аудиообзоры')}
+    <div class="library-tools"><label class="search-field">${icon('search', { size: 22 })}<span class="sr-only">Поиск по материалам</span><input id="library-query" type="search" placeholder="Тема, автор или понятие" value="${esc(library.query)}" autocomplete="off"></label>
+    <div class="filter-list filter-views" aria-label="Виды материалов">${filter('library-view', library.view, views)}</div>
+    ${showTopics ? `<div class="filter-list filter-topics" aria-label="Разделы курса">${filter('topic', library.topic, [['all', 'Все темы'], ...Object.entries(TOPICS).map(([id, value]) => [id, value.name])])}</div>` : ''}</div>
+    <div id="library-results" class="library-results" aria-live="polite">${libraryResults()}</div>`;
+}
+
+function lessonPage(lesson) {
+  if (!lesson) return missing('Занятие', 'library');
+  const bookmarked = state.bookmarks.includes(lesson.id);
+  const complete = Boolean(state.lessons[lesson.id]);
+  return `<div class="reader">
+    <div class="reader-actions"><a class="back-link" href="#library">${icon('arrow-left', { size: 20 })} Материалы</a>
+    <div>${iconButton('headphones', speechActive ? 'Остановить чтение' : 'Озвучить занятие', 'speak', lesson.id, `id="speak-button" ${'speechSynthesis' in window ? '' : 'hidden'}`)}
+    ${iconButton('favorite', bookmarked ? 'Убрать закладку' : 'Сохранить занятие', 'bookmark', lesson.id, `id="bookmark-button" aria-pressed="${bookmarked}"`)}</div></div>
+    <div class="page-heading reader-heading"><span class="lesson-meta">${esc(topicName(lesson.topic))} <span aria-hidden="true">·</span> ${lesson.minutes} мин</span><h1>${esc(lesson.title)}</h1><p>${esc(lesson.description)}</p></div>
+    <div class="point-stack">${lesson.points.map(point => `<article class="point${point.stance ? ' stance' : ''}">${point.stance ? '<small class="stance-label">Позиция в публикации</small>' : ''}<h2>${esc(point.title)}</h2><p>${esc(point.text)}</p>${reference(point.ref)}</article>`).join('')}</div>
+    <aside class="takeaway"><h2>Запомнить</h2><p>${esc(lesson.takeaway)}</p></aside>
+    ${lesson.exam ? `<details class="disclosure"><summary>Как ответить на экзамене${icon('chevron-right', { size: 20 })}</summary><div><h2>${esc(lesson.exam.question)}</h2><ol>${lesson.exam.outline.map(item => `<li>${esc(item)}</li>`).join('')}</ol>${reference(lesson.exam.ref)}</div></details>` : ''}
+    <div class="action-row"><button type="button" class="button primary" data-action="complete" data-id="${esc(lesson.id)}" ${complete ? 'disabled' : ''}>${icon('check', { size: 20 })}${complete ? 'Пройдено' : 'Отметить пройденным'}</button>
+    ${corpus.cards.some(item => item.lessonId === lesson.id) ? `<button type="button" class="button secondary" data-action="lesson-cards" data-id="${esc(lesson.id)}">${icon('layers', { size: 20 })}Карточки занятия</button>` : ''}</div></div>`;
+}
+
+function missing(title, back) {
+  return `${pageHeading(title, '', link(back))}${empty('Раздел не найден', 'Вернитесь к списку и выберите материал заново.')}`;
+}
+
+function relatedLessons(source) {
+  return corpus.lessons.filter(lesson => source.lessonIds?.includes(lesson.id) || lesson.points.some(point => point.ref?.sourceId === source.id));
+}
+
+function sourcePage(source) {
+  if (!source) return missing('Источник', 'library');
+  if (source.kind === 'audio') return audioPage(source);
+  const related = relatedLessons(source);
+  const info = [sourceKind(source), source.byline].filter(Boolean).join(' · ');
+  const published = source.url && /^https:\/\//.test(source.url);
+  return `<div class="reader">${pageHeading(source.title, info, link('library'))}<div class="point source-card"><h2>${published ? 'Публикация' : 'Файл в архиве'}</h2><p class="filename">${esc(source.file)}</p>${source.note ? `<p>${esc(source.note)}</p>` : ''}${published ? `<p><a class="text-link" href="${esc(source.url)}" target="_blank" rel="noopener noreferrer">Открыть публикацию${icon('arrow-right', { size: 18 })}</a></p>` : ''}</div>
+    ${related.length ? `<section class="app-section">${sectionHeading('Занятия по источнику')}<div class="list-stack">${related.map(lessonRow).join('')}</div></section>` : ''}</div>`;
+}
+
+function timestamp(seconds) {
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+}
+
+function audioPage(source) {
+  if (!source || source.kind !== 'audio') return missing('Аудиообзор', 'library');
+  const chapters = source.chapters ?? [];
+  const related = relatedLessons(source);
+  return `<div class="reader">${pageHeading(source.title, sourceKind(source), link('library'))}
+    <div class="point source-card"><h2>Прослушать запись</h2><p class="filename">${esc(source.file)}</p><p>Выберите этот файл на телефоне. Запись воспроизводится с устройства.</p>
+    ${source.note ? `<p>${esc(source.note)}</p>` : ''}
+    <label class="file-picker button secondary">${icon('headphones', { size: 20 })}Выбрать аудиофайл<input id="audio-file" type="file" accept="audio/*,.m4a,.mp3,.wav,.ogg,.opus,.aac,.flac" aria-label="Выбрать аудиофайл"></label>
+    <audio id="audio-player" controls preload="metadata" hidden></audio></div>
+    ${chapters.length ? `<section class="app-section">${sectionHeading('Главы и конспект')}<div class="point-stack">${chapters.map(chapter => `<article class="point"><button class="chapter-time" data-action="chapter" data-id="${Number(chapter.start)}" aria-label="Перейти к ${timestamp(chapter.start)}">${icon('play', { size: 18 })}${timestamp(chapter.start)}</button><h2>${esc(chapter.title)}</h2><p>${esc(chapter.summary)}</p></article>`).join('')}</div></section>` : ''}
+    ${related.length ? `<section class="app-section">${sectionHeading('Занятия по теме')}<div class="list-stack">${related.map(lessonRow).join('')}</div></section>` : ''}</div>`;
+}
+
+function practiceOption(action, symbol, title, detail, color, id = '') {
+  return `<button type="button" class="list-row" ${attr('action', action)} ${id ? attr('id', id) : ''}><span class="row-icon ${color}">${icon(symbol, { size: 23 })}</span><span class="row-text"><strong>${esc(title)}</strong><small>${esc(detail)}</small></span><span class="row-end">${icon('chevron-right', { size: 21 })}</span></button>`;
+}
+
+function practicePage() {
+  const mistakes = corpus.questions.filter(question => state.quiz[question.id]?.lastCorrect === false).length;
+  const quizResume = state.sessions.quiz && !state.sessions.quiz.finished;
+  const cardResume = state.sessions.cards && !state.sessions.cards.finished;
+  return `${pageHeading('Практика', 'Вспомните главное перед парой или экзаменом')}
+    <div class="practice-grid"><section class="practice-block"><div class="practice-intro"><span class="mode-icon lime">${icon('bolt')}</span><h2>Блиц</h2><p>Выберите ответ и сразу проверьте себя.</p></div>
+    <div class="list-stack">${practiceOption('start-quiz', 'play', quizResume ? 'Продолжить блиц' : '5 вопросов', 'Короткий раунд в дороге', 'lime')}${practiceOption('fresh-quiz', 'list', '10 вопросов', 'Тренировка перед парой', 'mint', '10')}${mistakes ? practiceOption('mistakes', 'repeat', 'Повторить ошибки', itemCount(mistakes, questionForms), 'amber') : ''}</div></section>
+    <section class="practice-block"><div class="practice-intro"><span class="mode-icon mint">${icon('layers')}</span><h2>Карточки</h2><p>Сначала ответьте по памяти, затем сверяйтесь.</p></div>
+    <div class="list-stack">${practiceOption('start-cards', 'play', cardResume ? 'Продолжить повторение' : 'Повторить карточки', reviewLabel('Всё повторено'), 'mint')}${practiceOption('all-cards', 'layers', 'Вся колода', itemCount(corpus.cards.length, cardForms), 'mint')}</div></section></div>
+    <section class="app-section">${sectionHeading('Билеты к экзамену')}<div class="list-stack">${row({ href: link('tickets'), symbol: 'list', title: 'Открыть список билетов', detail: `${corpus.tickets.length} в комплекте на 2026–2027 учебный год`, color: 'lavender' })}</div></section>`;
+}
+
+function startCards({ lessonId = '', all = false, force = false } = {}) {
+  if (!force && state.sessions.cards && !state.sessions.cards.finished) {
+    go('cards');
+    return;
+  }
+  const pool = lessonId ? corpus.cards.filter(card => card.lessonId === lessonId) : corpus.cards;
+  const due = dueCards(pool, state);
+  const items = (all || lessonId || !due.length ? pool : due).slice(0, all ? pool.length : 8);
+  state.sessions.cards = { ids: items.map(item => item.id), index: 0, shown: {}, rated: {}, xp: 0, finished: false };
+  persist();
+  go('cards');
+}
+
+function deckPage() {
+  const session = state.sessions.cards;
+  if (!session?.ids.length) return `${pageHeading('Карточки', '', link('practice'))}${empty('Откройте колоду', 'Начните с нескольких карточек на повторение.', '<button class="button primary" data-action="all-cards">Начать повторение</button>')}`;
+  if (session.finished) {
+    const remembered = Object.values(session.rated).filter(Boolean).length;
+    return `${pageHeading('Повторение завершено', '', link('practice'))}<div class="result-panel">${icon('check', { size: 36 })}<strong>${remembered} из ${session.ids.length}</strong><p>Вы вспомнили ${itemCount(remembered, ['карточку', 'карточки', 'карточек'])}.${remembered === session.ids.length ? '' : ' Трудные карточки вернутся к повторению через 10 минут.'}</p><span class="result-xp">${icon('bolt', { size: 20 })} +${session.xp} очков</span><a class="button primary" href="#practice">К практике</a></div>`;
+  }
+  const card = corpus.card.get(session.ids[session.index]);
+  if (!card) return missing('Карточки', 'practice');
+  const shown = session.shown[card.id];
+  const rated = Object.hasOwn(session.rated, card.id);
+  const marked = rated ? `<span class="lesson-meta">${session.rated[card.id] ? 'Вспомнили' : 'Повторить ещё раз'}</span>` : '';
+  const lesson = corpus.lesson.get(card.lessonId);
+  return `<div class="session">${pageHeading('Карточки', '', link('practice'))}
+    <div class="session-progress"><span>${session.index + 1} из ${session.ids.length}</span><span>${Object.keys(session.rated).length} проверено</span></div>${bar(Object.keys(session.rated).length, session.ids.length, 'Карточек проверено')}
+    <article class="flash-card" tabindex="0" aria-label="Карточка ${session.index + 1} из ${session.ids.length}">
+      <span class="lesson-meta">${esc(topicName(lesson?.topic))}</span><h2>${esc(card.front)}</h2>
+      ${shown ? `<div class="flash-answer"><p>${esc(card.back)}</p>${reference(card.ref)}</div>` : '<button type="button" id="flip-button" class="button secondary" data-action="reveal">Показать ответ</button>'}
+    </article>
+    ${shown ? `<div class="card-rate">${rated ? marked : `<button type="button" class="button secondary" id="rate-again" data-action="rate" data-id="again">${icon('repeat', { size: 20 })}Ещё раз</button><button type="button" class="button primary" data-action="rate" data-id="good">${icon('check', { size: 20 })}Помню</button>`}</div>` : ''}
+    <div class="card-travel"><button type="button" class="button quiet" id="card-prev" data-action="card-step" data-id="-1" ${session.index === 0 ? 'disabled' : ''}>${icon('chevron-left', { size: 20 })}Назад</button><span>Свайп или кнопки</span><button type="button" class="button quiet" id="card-next" data-action="card-step" data-id="1" ${session.index + 1 >= session.ids.length ? 'disabled' : ''}>Дальше${icon('chevron-right', { size: 20 })}</button></div></div>`;
+}
+
+function canMoveCard(direction) {
+  const session = state.sessions.cards;
+  const next = session.index + direction;
+  return next >= 0 && next < session.ids.length;
+}
+
+function moveCard(direction, focus = '') {
+  if (!canMoveCard(direction)) return;
+  state.sessions.cards.index += direction;
+  persist();
+  redraw(focus);
+}
+
+function applyRating(recalled) {
+  const session = state.sessions.cards;
+  const id = session.ids[session.index];
+  if (!session.shown[id] || Object.hasOwn(session.rated, id)) return;
+  session.rated[id] = recalled;
+  session.xp += rateCard(state, id, recalled);
+  const order = [...session.ids.slice(session.index + 1), ...session.ids.slice(0, session.index)];
+  const next = order.find(key => !Object.hasOwn(session.rated, key));
+  if (next) session.index = session.ids.indexOf(next);
+  else session.finished = true;
+  persist();
+  redraw(next ? '#flip-button' : '.result-panel');
+}
+
+function startQuiz(length = 5, mode = 'normal', force = false) {
+  const existing = state.sessions.quiz;
+  if (!force && existing && !existing.finished) {
+    go('quiz');
+    return;
+  }
+  const pool = corpus.questions.filter(question => mode !== 'mistakes' || state.quiz[question.id]?.lastCorrect === false);
+  const items = shuffle(pool).slice(0, length);
+  state.sessions.quiz = { ids: items.map(question => question.id), index: 0, chosen: {}, xp: 0, finished: false, mode,
+    order: Object.fromEntries(items.map(question => [question.id, shuffle(question.options.map((_, index) => index))])) };
+  persist();
+  go('quiz');
+}
+
+function quizPage() {
+  const session = state.sessions.quiz;
+  if (!session?.ids.length) return `${pageHeading('Блиц', '', link('practice'))}${empty('Готовы проверить себя?', 'Короткий раунд из пяти вопросов.', '<button class="button primary" data-action="fresh-quiz" data-id="5">Начать блиц</button>')}`;
+  if (session.finished) {
+    const wrong = session.ids.map(id => corpus.question.get(id)).filter(item => item && session.chosen[item.id] !== item.answer);
+    const correct = session.ids.length - wrong.length;
+    return `<div class="session">${pageHeading('Блиц завершён', '', link('practice'))}<div class="result-panel">${icon(correct === session.ids.length ? 'trophy' : 'check', { size: 37 })}<strong>${correct} из ${session.ids.length}</strong><p>${itemCount(correct, correctForms)}</p><span class="result-xp">${icon('bolt', { size: 20 })} +${session.xp} очков</span><div class="action-row">${wrong.length ? '<button class="button primary" type="button" data-action="mistakes">Повторить ошибки</button>' : ''}<button class="button ${wrong.length ? 'secondary' : 'primary'}" type="button" data-action="fresh-quiz" data-id="5">Новый блиц</button></div></div>
+      ${wrong.length ? `<section class="app-section">${sectionHeading('Разбор ошибок')}<div class="point-stack">${wrong.map(item => `<article class="point"><h2>${esc(item.prompt)}</h2><p><strong>${esc(item.options[item.answer])}</strong></p><p>${esc(item.explanation)}</p>${reference(item.ref)}</article>`).join('')}</div></section>` : ''}</div>`;
+  }
+  const question = corpus.question.get(session.ids[session.index]);
+  if (!question) return missing('Блиц', 'practice');
+  const picked = session.chosen[question.id];
+  const answered = Number.isInteger(picked);
+  const isRight = picked === question.answer;
+  return `<div class="session">${pageHeading(session.mode === 'mistakes' ? 'Повтор ошибок' : 'Блиц', '', link('practice'))}
+    <div class="session-progress"><span>Вопрос ${session.index + 1} из ${session.ids.length}</span><span>${Object.keys(session.chosen).length} отвечено</span></div>${bar(Object.keys(session.chosen).length, session.ids.length, 'Вопросов отвечено')}
+    <section class="question-block" aria-labelledby="question-title"><h2 id="question-title" tabindex="-1">${esc(question.prompt)}</h2>
+    <div class="quiz-choices">${session.order[question.id].map((option, order) => {
+      const tone = answered ? option === question.answer ? ' correct' : option === picked ? ' incorrect' : '' : '';
+      return `<button class="choice${tone}" type="button" data-action="answer" data-id="${option}" ${answered ? 'disabled' : ''}><span class="choice-letter">${'АБВГ'[order]}</span><span>${esc(question.options[option])}</span>${tone ? `<span class="choice-status"><span class="sr-only">${tone === ' correct' ? 'Верный ответ' : 'Ошибка'}</span>${icon(tone === ' correct' ? 'check' : 'close', { size: 20 })}</span>` : ''}</button>`;
+    }).join('')}</div></section>
+    ${answered ? `<div class="quiz-feedback${isRight ? ' correct' : ' incorrect'}" id="quiz-feedback" tabindex="-1"><strong>${isRight ? 'Верно' : 'Разберём ответ'}</strong><p>${esc(question.explanation)}</p>${reference(question.ref)}</div><button class="button primary next-quiz" type="button" data-action="quiz-next">${session.index + 1 === session.ids.length ? 'Показать результат' : 'Дальше'}${icon('arrow-right', { size: 20 })}</button>` : ''}</div>`;
+}
+
+function answerQuestion(option) {
+  const session = state.sessions.quiz;
+  const question = corpus.question.get(session.ids[session.index]);
+  if (Object.hasOwn(session.chosen, question.id) || !question.options[option]) return;
+  session.chosen[question.id] = option;
+  session.xp += recordAnswer(state, question.id, option === question.answer);
+  persist();
+  redraw('#quiz-feedback');
+  document.querySelector('#quiz-feedback')?.scrollIntoView({ block: 'nearest' });
+}
+
+function ticketPage(ticket) {
+  if (current.id && !ticket) return missing('Экзаменационный билет', 'tickets');
+  if (!ticket) return `<div class="reader">${pageHeading('Экзаменационные билеты', 'ТиМ СГУ · 2026–2027 учебный год', link('practice'))}<button type="button" class="button primary random-ticket" data-action="random-ticket">${icon('repeat', { size: 20 })}Случайный билет</button><div class="ticket-grid">${corpus.tickets.map((item, index) => row({ href: link('tickets', item.id), title: item.title, symbol: 'list', detail: itemCount(item.prompts.length, questionForms), end: state.days[localDay()]?.[`ticket:${item.id}`] ? 'check' : 'chevron-right', color: index % 2 ? 'mint' : 'lavender' })).join('')}</div></div>`;
+  const lessons = (ticket.lessonIds ?? []).map(id => corpus.lesson.get(id)).filter(lesson => lesson?.exam);
+  const practiced = Boolean(state.days[localDay()]?.[`ticket:${ticket.id}`]);
+  return `<div class="reader">${pageHeading(ticket.title, 'Экзаменационный билет', link('tickets'))}
+    <div class="point ticket-prompts"><h2>Вопросы</h2><ol>${ticket.prompts.map(prompt => `<li>${esc(prompt)}</li>`).join('')}</ol>${reference(ticket.ref)}</div>
+    ${lessons.length ? `<section class="app-section">${sectionHeading('Планы по темам билета')}${lessons.map(lesson => `<details class="disclosure"><summary>${esc(lesson.title)}${icon('chevron-right', { size: 20 })}</summary><div><h2>${esc(lesson.exam.question)}</h2><ol>${lesson.exam.outline.map(item => `<li>${esc(item)}</li>`).join('')}</ol>${reference(lesson.exam.ref ?? lesson.points[0]?.ref)}</div></details>`).join('')}</section>` : ''}
+    <div class="action-row"><button type="button" class="button primary" data-action="practice-ticket" data-id="${esc(ticket.id)}" ${practiced ? 'disabled' : ''}>${icon('check', { size: 20 })}${practiced ? 'Отрепетировано сегодня' : 'Ответил вслух'}</button><button type="button" class="button secondary" data-action="random-ticket">Следующий случайный</button></div></div>`;
+}
+
+function progressPage() {
+  const complete = corpus.lessons.filter(lesson => state.lessons[lesson.id]).length;
+  const reviewed = corpus.cards.filter(card => state.reviews[card.id]).length;
+  const mistakes = corpus.questions.filter(question => state.quiz[question.id]?.lastCorrect === false).length;
+  const saved = corpus.lessons.filter(lesson => state.bookmarks.includes(lesson.id)).length;
+  const weekdays = Array.from({ length: 7 }, (_, index) => {
+    const key = localDay(index - 6);
+    const date = new Date(`${key}T12:00:00`);
+    const label = new Intl.DateTimeFormat('ru', { weekday: 'short' }).format(date);
+    const active = Boolean(state.days[key]);
+    return `<li ${active ? 'class="studied"' : ''} ${index === 6 ? 'aria-current="date"' : ''}><span>${esc(label)}</span><span class="day-mark" aria-label="${active ? 'Было занятие' : 'Без занятий'}">${active ? icon('check', { size: 16 }) : date.getDate()}</span></li>`;
+  }).join('');
+  const badges = [['Первое занятие', 'Пройти одно занятие', complete > 0], ['Вспомнил главное', 'Проверить 10 карточек', reviewed >= 10], ['Три дня подряд', 'Заниматься три дня подряд', longestStreak() >= 3]];
+  return `${pageHeading('Прогресс', 'Занятия и повторения на этом устройстве')}${metrics()}
+    <div class="progress-grid app-section"><section class="progress-panel"><h2>Последние 7 дней</h2><ol class="week-strip">${weekdays}</ol></section>
+    <section class="progress-panel"><h2>Пройдено по курсу</h2><p>${complete} из ${itemCount(corpus.lessons.length, lessonForms)}</p>${bar(complete, corpus.lessons.length, 'Занятий пройдено')}</section></div>
+    <section class="app-section">${sectionHeading('К повторению')}<div class="list-stack">${practiceOption('start-cards', 'layers', 'Карточки', reviewLabel('На сегодня всё повторено'), 'mint')}${practiceOption(mistakes ? 'mistakes' : 'start-quiz', 'repeat', mistakes ? itemCount(mistakes, questionForms) : 'Новый раунд', 'amber')}${practiceOption('open-saved', 'favorite', 'Закладки', `${saved} сохранено`, 'lavender')}</div></section>
+    <section class="app-section">${sectionHeading('Достижения')}<div class="achievements">${badges.map(([title, detail, earned]) => `<div class="achievement ${earned ? 'earned' : ''}"><span class="row-icon ${earned ? 'amber' : 'mint'}">${icon(earned ? 'trophy' : 'info', { size: 22 })}</span><strong>${esc(title)}</strong><span>${esc(earned ? 'Получено' : detail)}</span></div>`).join('')}</div></section>`;
+}
+
+function longestStreak() {
+  const dates = Object.keys(state.days).sort();
+  let longest = 0;
+  let run = 0;
+  let previous;
+  for (const date of dates) {
+    const yesterday = localDay(-1, new Date(`${date}T12:00:00`));
+    run = previous === yesterday ? run + 1 : 1;
+    longest = Math.max(run, longest);
+    previous = date;
+  }
+  return longest;
+}
+
+const pages = {
+  home, library: libraryPage, lesson: () => lessonPage(corpus.lesson.get(current.id)),
+  source: () => sourcePage(corpus.source.get(current.id)), audio: () => audioPage(corpus.source.get(current.id)),
+  practice: practicePage, cards: deckPage, quiz: quizPage,
+  tickets: () => ticketPage(corpus.ticket.get(current.id)), progress: progressPage,
+};
+
+function redraw(focus = '') {
+  cleanSwipe?.();
+  cleanSwipe = undefined;
+  main.dataset.page = current.page;
+  main.innerHTML = pages[current.page]();
+  const heading = main.querySelector('h1');
+  document.title = `${heading?.textContent ?? name} · Перед парой`;
+  const card = main.querySelector('.flash-card');
+  if (card) cleanSwipe = bindCardSwipe(card, direction => moveCard(direction), canMoveCard);
+  if (focus) {
+    const target = main.querySelector(focus) ?? main;
+    if (target.tabIndex < 0 && !target.hasAttribute('tabindex')) target.tabIndex = -1;
+    (target.matches(':disabled') ? main : target).focus({ preventScroll: true });
+  }
+}
+
+function showPage({ takeFocus = false } = {}) {
+  const previous = current;
+  current = parseRoute();
+  if (audioObjectUrl && (current.page !== previous.page || current.id !== previous.id)) {
+    main.querySelector('audio')?.pause();
+    URL.revokeObjectURL(audioObjectUrl);
+    audioObjectUrl = undefined;
+  }
+  if (speechActive && (current.page !== previous.page || current.id !== previous.id)) stopSpeech();
+  renderChrome();
+  if (!corpus) return;
+  if (current.page === 'lesson' && corpus.lesson.has(current.id) && !state.lessons[current.id] && current.id !== state.lastLesson) {
+    state.lastLesson = current.id;
+    persist();
+  }
+  redraw(takeFocus ? 'h1' : '');
+  if (takeFocus) window.scrollTo(0, 0);
+}
+
+function changeLibrary(view, topic = library.topic) {
+  library.view = view;
+  library.topic = topic;
+  redraw(pendingFocus);
+}
+
+function renderDialog(installOnly = false) {
+  const ios = document.documentElement.dataset.platform === 'ios';
+  const status = offlineReady ? 'Готово к работе без сети' : 'Материалы сохраняются после первой полной загрузки';
+  let installSteps = '<p>Откройте меню браузера и выберите установку приложения или добавление на главный экран.</p>';
+  if (/iPhone|iPad|iPod/.test(navigator.userAgent) || (ios && navigator.maxTouchPoints > 1)) {
+    installSteps = '<ol><li>Откройте эту страницу в Safari.</li><li>Нажмите «Поделиться» и выберите «На экран Домой».</li><li>Включите «Открыть как веб-приложение» и нажмите «Добавить».</li></ol>';
+  }
+  dialog.innerHTML = `<div class="dialog-head"><h2 id="preferences-title">${installOnly ? 'Установка' : 'Настройки'}</h2>${iconButton('close', 'Закрыть', 'close-dialog')}</div>
+    ${installOnly ? `<div class="install-guide">${installSteps}</div>` : `<fieldset class="platform-switch"><legend>Оформление</legend><div class="segment">${[['auto', 'Авто'], ['android', 'Android'], ['ios', 'iPhone']].map(([value, label]) => `<label><input type="radio" name="platform" value="${value}" ${state.settings.platform === value ? 'checked' : ''}><span>${label}</span></label>`).join('')}</div></fieldset>
+    <label class="transparency-setting"><span>Прозрачная панель на iPhone</span><input type="checkbox" name="transparency" ${state.settings.transparency ? 'checked' : ''} role="switch"></label>
+    ${!isInstalled() ? '<button class="button primary" type="button" data-action="install">Установить приложение</button>' : ''}`}
+    <p class="offline-status">${icon(offlineReady ? 'check' : 'download', { size: 19 })}${status}</p>`;
+  if (!dialog.open) dialog.showModal();
+  if (installOnly) dialog.querySelector('button').focus();
+}
+
+async function installApp() {
+  if (!installPrompt) {
+    renderDialog(true);
+    return;
+  }
+  try {
+    const prompt = installPrompt;
+    installPrompt = undefined;
+    await prompt.prompt();
+    const choice = await prompt.userChoice;
+    if (choice.outcome === 'accepted') {
+      dialog.close();
+      notify('Приложение добавлено');
+    }
+  } catch {
+    renderDialog(true);
+  }
+}
+
+function stopSpeech() {
+  speechActive = false;
+  speechUtterance = undefined;
+  window.speechSynthesis?.cancel();
+  document.querySelector('#speak-button')?.setAttribute('aria-label', 'Озвучить занятие');
+}
+
+function speakLesson(id) {
+  if (speechActive) { stopSpeech(); return; }
+  const lesson = corpus.lesson.get(id);
+  const voice = speechSynthesis.getVoices().find(item => item.lang.toLowerCase().startsWith('ru') && item.localService);
+  if (!voice) { notify('Для озвучки нужен русский голос в настройках устройства.'); return; }
+  const speech = new SpeechSynthesisUtterance([lesson.title, ...lesson.points.flatMap(point => [point.title, point.text]), lesson.takeaway].join('. '));
+  speech.voice = voice;
+  speech.lang = voice.lang;
+  speech.rate = 0.94;
+  speech.onend = speech.onerror = () => { if (speechUtterance === speech) stopSpeech(); };
+  speechUtterance = speech;
+  speechActive = true;
+  document.querySelector('#speak-button')?.setAttribute('aria-label', 'Остановить чтение');
+  speechSynthesis.speak(speech);
+}
+
+function bookmark(id) {
+  const selected = state.bookmarks.includes(id);
+  state.bookmarks = selected ? state.bookmarks.filter(item => item !== id) : [...state.bookmarks, id];
+  persist();
+  const button = document.querySelector('#bookmark-button');
+  button.setAttribute('aria-pressed', String(!selected));
+  button.setAttribute('aria-label', selected ? 'Сохранить занятие' : 'Убрать закладку');
+  button.innerHTML = icon('favorite', { filled: !selected });
+  notify(selected ? 'Занятие убрано из закладок' : 'Занятие сохранено');
+}
+
+function finishLesson(id) {
+  if (state.lessons[id]) return;
+  state.lessons[id] = new Date().toISOString();
+  const points = award(state, `lesson:${id}`, 15);
+  persist();
+  const button = main.querySelector('[data-action="complete"]');
+  button.disabled = true;
+  button.innerHTML = `${icon('check', { size: 20 })}Пройдено`;
+  notify(`Занятие пройдено · +${points} очков`);
+}
+
+function nextQuiz() {
+  const session = state.sessions.quiz;
+  if (!Object.hasOwn(session.chosen, session.ids[session.index])) return;
+  if (session.index + 1 === session.ids.length) session.finished = true;
+  else session.index += 1;
+  persist();
+  redraw(session.finished ? '.result-panel' : '#question-title');
+  window.scrollTo(0, 0);
+}
+
+function reviewTicket(id) {
+  const points = award(state, `ticket:${id}`, 8);
+  persist();
+  const button = main.querySelector('[data-action="practice-ticket"]');
+  button.disabled = true;
+  button.innerHTML = `${icon('check', { size: 20 })}Отрепетировано сегодня`;
+  notify(`Устный ответ отмечен · +${points} очков`);
+}
+
+function seekChapter(seconds) {
+  const player = document.querySelector('#audio-player');
+  if (player.hidden) { notify('Сначала выберите аудиофайл.'); return; }
+  const seek = () => {
+    player.currentTime = Math.min(Number(seconds), Number.isFinite(player.duration) ? player.duration : Number(seconds));
+  };
+  if (player.readyState >= 1) seek();
+  else player.addEventListener('loadedmetadata', seek, { once: true });
+  player.play().catch(() => { if (player.error) notify('Не удалось воспроизвести этот файл.'); });
+}
+
+const actions = {
+  settings: () => renderDialog(), 'close-dialog': () => dialog.close(), install: installApp,
+  'library-view': id => changeLibrary(id), topic: id => changeLibrary(library.view, id),
+  'open-saved': () => { Object.assign(library, { view: 'saved', query: '', topic: 'all' }); go('library'); },
+  bookmark, speak: speakLesson, complete: finishLesson,
+  'start-cards': () => startCards(), 'all-cards': () => startCards({ all: true, force: true }),
+  'lesson-cards': lessonId => startCards({ lessonId, force: true }),
+  'card-step': id => moveCard(Number(id), Number(id) > 0 ? '#card-next' : '#card-prev'),
+  reveal: () => {
+    const session = state.sessions.cards;
+    session.shown[session.ids[session.index]] = true;
+    persist();
+    redraw('.flash-answer');
+  },
+  rate: id => applyRating(id === 'good'),
+  'start-quiz': () => startQuiz(), 'fresh-quiz': id => startQuiz(Number(id), 'normal', true),
+  mistakes: () => startQuiz(10, 'mistakes', true), answer: id => answerQuestion(Number(id)), 'quiz-next': nextQuiz,
+  'random-ticket': () => {
+    const pool = corpus.tickets.filter(item => item.id !== current.id);
+    const ticket = pool[Math.floor(Math.random() * pool.length)] ?? corpus.tickets[0];
+    if (ticket) go('tickets', ticket.id);
+  },
+  'practice-ticket': reviewTicket, chapter: seekChapter,
+};
+
+document.addEventListener('click', event => {
+  const skip = event.target.closest('.skip-link');
+  if (skip) { event.preventDefault(); main.focus(); return; }
+  const trigger = event.target.closest('[data-action]');
+  if (!trigger || trigger.disabled) return;
+  const { action, id } = trigger.dataset;
+  pendingFocus = id ? `[data-action="${action}"][data-id="${CSS.escape(id)}"]` : '';
+  actions[action]?.(id);
+});
+
+document.addEventListener('input', event => {
+  if (event.target.id !== 'library-query') return;
+  library.query = event.target.value;
+  document.querySelector('#library-results').innerHTML = libraryResults();
+});
+
+document.addEventListener('change', event => {
+  const target = event.target;
+  if (target.name === 'platform' || target.name === 'transparency') {
+    if (target.name === 'platform') state.settings.platform = target.value;
+    else state.settings.transparency = target.checked;
+    setPlatform();
+    persist();
+  }
+  if (target.id === 'audio-file' && target.files[0]) {
+    const player = document.querySelector('#audio-player');
+    player.pause();
+    if (audioObjectUrl) URL.revokeObjectURL(audioObjectUrl);
+    audioObjectUrl = URL.createObjectURL(target.files[0]);
+    player.src = audioObjectUrl;
+    player.hidden = false;
+    player.onerror = () => notify('Не удалось воспроизвести этот файл.');
+  }
+});
+
+main.addEventListener('keydown', event => {
+  if (!event.target.classList.contains('flash-card') || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+  event.preventDefault();
+  moveCard(event.key === 'ArrowRight' ? 1 : -1, '.flash-card');
+});
+
+window.addEventListener('hashchange', () => showPage({ takeFocus: true }));
+window.addEventListener('online', renderChrome);
+window.addEventListener('offline', renderChrome);
+window.addEventListener('beforeinstallprompt', event => { event.preventDefault(); installPrompt = event; });
+window.addEventListener('appinstalled', () => { installPrompt = undefined; renderChrome(); });
+
+async function bootstrap() {
+  setPlatform();
+  showPage();
+  try {
+    corpus = await loadCorpus();
+    for (const [mode, index] of [['cards', corpus.card], ['quiz', corpus.question]]) {
+      if (state.sessions[mode]?.ids.some(id => !index.has(id))) delete state.sessions[mode];
+    }
+    showPage();
+  } catch (error) {
+    console.error(error);
+    main.innerHTML = `${pageHeading('Материалы не загрузились')}${empty('Откройте приложение ещё раз', 'Для первой загрузки материалов нужен интернет.', '<a class="button primary" href="./">Попробовать снова</a>')}`;
+  }
+  if ('serviceWorker' in navigator && window.isSecureContext) {
+    try {
+      sw = await navigator.serviceWorker.register('./sw.js');
+      await navigator.serviceWorker.ready;
+      offlineReady = Boolean(sw.active);
+    } catch (error) {
+      console.warn('Офлайн-копия не создана', error);
+    }
+  }
+}
+
+bootstrap();

@@ -1,0 +1,22 @@
+{
+  "id": "./",
+  "name": "Перед парой · Новокрещёнов",
+  "short_name": "Перед парой",
+  "description": "Материалы курса, карточки, блиц и билеты по государственному и муниципальному управлению.",
+  "lang": "ru",
+  "scope": "./",
+  "start_url": "./#home",
+  "display": "standalone",
+  "background_color": "#122b27",
+  "theme_color": "#122b27",
+  "categories": ["education", "productivity"],
+  "icons": [
+    {"src": "./assets/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+    {"src": "./assets/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+    {"src": "./assets/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ],
+  "shortcuts": [
+    {"name": "Открыть практику", "short_name": "Практика", "url": "./#practice"},
+    {"name": "Открыть материалы", "short_name": "Материалы", "url": "./#library"}
+  ]
+}

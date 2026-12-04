@@ -1,0 +1,230 @@
+/* Platform materials share the app's geometry and ink tokens. */
+:root {
+  --platform-nav-radius: 22px 22px 0 0;
+  --platform-nav-gutter: 0px;
+  --platform-nav-float: 0px;
+  --platform-nav-safe-padding: env(safe-area-inset-bottom, 0px);
+}
+
+.bottom-nav .nav-item {
+  min-inline-size: 0;
+  min-block-size: 48px;
+  border-radius: 999px;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.bottom-nav .nav-item:focus-visible {
+  outline: 2px solid var(--accent, #dfff99);
+  outline-offset: -3px;
+}
+
+.bottom-nav .nav-icon .symbol {
+  display: block;
+  flex: none;
+}
+
+/* A translated card can leave the viewport without resizing the page. */
+main[data-page="cards"] {
+  overflow-x: clip;
+}
+
+/* Material 3 Expressive short navigation bar with top-positioned icons. */
+html[data-platform="android"] .bottom-nav {
+  color: var(--muted, #bbd5c6);
+  background: var(--surface-raised, #25453b);
+  border: 0;
+  border-block-start: 1px solid var(--line, #416055);
+  border-radius: var(--platform-nav-radius);
+  box-shadow: none;
+}
+
+html[data-platform="android"] .bottom-nav .nav-icon {
+  display: grid;
+  position: relative;
+  place-items: center;
+  min-inline-size: 0;
+  inline-size: min(100%, 56px);
+  min-block-size: 29px;
+  color: inherit;
+  background: transparent;
+  border-radius: 999px;
+}
+
+html[data-platform="android"] .bottom-nav .nav-icon::before {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--accent, #dfff99);
+  opacity: 0;
+  transform: scaleX(.56);
+  transition: opacity 140ms ease-out, transform 260ms cubic-bezier(.18, .8, .26, 1);
+  pointer-events: none;
+  content: "";
+}
+
+html[data-platform="android"] .bottom-nav .nav-icon .symbol {
+  position: relative;
+}
+
+html[data-platform="android"] .bottom-nav .nav-item[aria-current="page"] {
+  color: var(--ink, #f8fff8);
+}
+
+html[data-platform="android"] .bottom-nav .nav-item[aria-current="page"] .nav-icon {
+  color: var(--accent-ink, #203322);
+}
+
+html[data-platform="android"] .bottom-nav .nav-item[aria-current="page"] .nav-icon::before {
+  opacity: 1;
+  transform: scaleX(1);
+}
+
+html[data-platform="android"] .bottom-nav .nav-item:active .nav-icon {
+  transform: scale(.93);
+}
+
+/* Liquid Glass stays on the controls layer above the reading surface. */
+html[data-platform="ios"] {
+  --platform-nav-radius: 999px;
+  --platform-nav-gutter: 12px;
+  --platform-nav-float: max(10px, env(safe-area-inset-bottom, 0px));
+  --platform-nav-safe-padding: 0px;
+  --glass-base: #2a473d;
+  --glass-rim: rgba(215, 249, 218, .24);
+  --glass-lens: #486657;
+}
+
+html[data-platform="ios"] .bottom-nav {
+  color: #d7ecdf;
+  background: var(--glass-base);
+  border: 1px solid var(--glass-rim);
+  border-radius: var(--platform-nav-radius);
+  box-shadow: inset 0 1px 0 rgba(244, 255, 242, .1), 0 7px 23px rgba(5, 16, 13, .43);
+}
+
+html[data-platform="ios"] .bottom-nav[data-active-index="0"] { --nav-index: 0; }
+html[data-platform="ios"] .bottom-nav[data-active-index="1"] { --nav-index: 1; }
+html[data-platform="ios"] .bottom-nav[data-active-index="2"] { --nav-index: 2; }
+html[data-platform="ios"] .bottom-nav[data-active-index="3"] { --nav-index: 3; }
+
+html[data-platform="ios"] .bottom-nav[data-active-index]::before {
+  position: absolute;
+  z-index: 0;
+  grid-column: 1 / -1;
+  grid-row: 1;
+  inset-block: 0;
+  inset-inline-start: 0;
+  inline-size: 25%;
+  box-sizing: border-box;
+  border: 1px solid rgba(230, 255, 236, .11);
+  border-radius: 999px;
+  background: var(--glass-lens);
+  box-shadow: inset 0 1px 1px rgba(246, 255, 241, .14), inset 0 -1px 0 rgba(14, 33, 25, .26);
+  transform: translateX(calc(100% * var(--nav-index, 0)));
+  transition: transform 320ms cubic-bezier(.17, .81, .26, 1);
+  pointer-events: none;
+  content: "";
+}
+
+html[data-platform="ios"] .bottom-nav .nav-item {
+  position: relative;
+  z-index: 1;
+  color: inherit;
+  background: transparent;
+  border-radius: 999px;
+  transition: color 140ms ease-out, transform 190ms cubic-bezier(.18, .8, .26, 1);
+}
+
+html[data-platform="ios"] .bottom-nav .nav-icon {
+  color: inherit;
+  background: transparent;
+}
+
+html[data-platform="ios"] .bottom-nav .nav-item[aria-current="page"] {
+  color: var(--accent, #dfff99);
+}
+
+html[data-platform="ios"] .bottom-nav:not([data-active-index]) .nav-item[aria-current="page"] {
+  background: var(--glass-lens);
+}
+
+html[data-platform="ios"] .bottom-nav .nav-item:active {
+  transform: scale(.96);
+  transition-duration: 85ms;
+}
+
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  html[data-platform="ios"]:not([data-transparency="solid"]) .bottom-nav {
+    background:
+      radial-gradient(120% 90% at 50% 0%, rgba(196, 237, 199, .16), transparent 59%),
+      rgba(20, 42, 37, .82);
+    -webkit-backdrop-filter: blur(22px) saturate(1.55);
+    backdrop-filter: blur(22px) saturate(1.55);
+  }
+
+  html[data-platform="ios"]:not([data-transparency="solid"]) .bottom-nav[data-active-index]::before {
+    background:
+      radial-gradient(105% 100% at 50% 0%, rgba(238, 255, 236, .17), transparent 67%),
+      linear-gradient(168deg, rgba(162, 202, 171, .22), rgba(171, 209, 179, .1) 60%, rgba(139, 195, 159, .16));
+    box-shadow:
+      inset 0 1px 0 rgba(245, 255, 237, .21),
+      inset 1px 0 0 rgba(217, 249, 226, .12),
+      inset -1px 0 0 rgba(217, 249, 226, .12),
+      inset 0 -1px 0 rgba(16, 32, 24, .26),
+      0 2px 6px rgba(0, 0, 0, .13);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  html[data-platform="ios"] .bottom-nav.bottom-nav {
+    background: var(--glass-base);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  html[data-platform="ios"] .bottom-nav.bottom-nav[data-active-index]::before {
+    background: var(--glass-lens);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-platform] .bottom-nav.bottom-nav::before,
+  html[data-platform] .bottom-nav .nav-item,
+  html[data-platform] .bottom-nav .nav-item:active,
+  html[data-platform] .bottom-nav .nav-item .nav-icon,
+  html[data-platform] .bottom-nav .nav-item .nav-icon::before {
+    transition: none;
+  }
+
+  html[data-platform] .bottom-nav .nav-item:active,
+  html[data-platform] .bottom-nav .nav-item:active .nav-icon {
+    transform: none;
+  }
+}
+
+@media (forced-colors: active) {
+  html[data-platform] .bottom-nav.bottom-nav {
+    color: CanvasText;
+    background: Canvas;
+    border: 1px solid ButtonBorder;
+    box-shadow: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  html[data-platform] .bottom-nav.bottom-nav::before,
+  html[data-platform] .bottom-nav .nav-icon::before {
+    visibility: hidden;
+  }
+
+  html[data-platform] .bottom-nav .nav-item[aria-current="page"] {
+    outline: 1px solid CanvasText;
+    outline-offset: -2px;
+  }
+
+  html[data-platform] .bottom-nav .nav-item:focus-visible {
+    outline: 2px dashed Highlight;
+    outline-offset: -4px;
+  }
+}
