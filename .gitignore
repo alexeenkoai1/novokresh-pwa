@@ -1,3 +1,16 @@
 .DS_Store
 Thumbs.db
 *.log
+/.tgcloud/
+# The server-side contest bank stays out of the public GitHub Pages repository.
+/tgcloud/
+/dist-telegram/
+/.dist-telegram-*/
+/node_modules/
+.env
+.env.*
+!.env.example
+*.local
+*.pem
+*.key
+.npmrc

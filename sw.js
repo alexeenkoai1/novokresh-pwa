@@ -1,12 +1,12 @@
 const scope = new URL(self.registration.scope);
 const prefix = `pered-paroy:${scope.pathname}:`;
-const cacheName = `${prefix}v2`;
+const cacheName = `${prefix}v3`;
 const appFiles = [
-  'index.html', 'app.css', 'platform.css', 'app.mjs', 'study.mjs', 'icons.mjs', 'swipe.mjs', 'motion.mjs', 'manifest.webmanifest',
+  'index.html', 'app.css', 'platform.css', 'prep.css', 'app.mjs', 'study.mjs', 'display.mjs', 'prep.mjs', 'telegram.mjs', 'icons.mjs', 'swipe.mjs', 'motion.mjs', 'manifest.webmanifest',
   'assets/manrope-500.woff2', 'assets/manrope-700.woff2', 'assets/manrope-800.woff2', 'assets/notebook.webp',
   'assets/icons/brand.svg', 'assets/icons/icon-192.png', 'assets/icons/icon-512.png',
   'assets/icons/icon-maskable-512.png', 'assets/icons/apple-touch-180.png',
-  'content/core.json', 'content/supplement.json',
+  'content/core.json', 'content/supplement.json', 'content/exam-plans.json', 'content/toolkit.json',
 ];
 const precached = new Set(appFiles.map(file => new URL(file, scope).href));
 const entry = new URL('index.html', scope).href;

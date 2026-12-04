@@ -30,8 +30,8 @@ export function enter(element, effect, direction = 1) {
   const platform = document.documentElement.dataset.platform;
   const { duration, opacity, x = 0, y = 0, scale = 1 } = profiles[platform]?.[effect] ?? feedback;
   const animation = element.animate([
-    { opacity, transform: `translate(${x * direction}px, ${y}px) scale(${scale})` },
-    { opacity: 1, transform: 'none' },
+    { opacity, transform: `translate(${x * direction}px, ${y}px) scale(${scale})`, transformOrigin: '50% 0%' },
+    { opacity: 1, transform: 'none', transformOrigin: '50% 0%' },
   ], { duration, easing: settle });
   running.set(element, animation);
   animation.finished.catch(() => {}).then(() => {

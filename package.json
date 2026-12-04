@@ -1,0 +1,17 @@
+{
+  "name": "novokresh-pwa",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "telegram:build": "node scripts/build-telegram.mjs",
+    "telegram:deploy": "npm run telegram:build && tgcloud push",
+    "telegram:migrate": "tgcloud migrate"
+  },
+  "devDependencies": {
+    "@tgcloud/cli": "0.2.0"
+  }
+}

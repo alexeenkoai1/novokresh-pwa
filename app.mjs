@@ -3,8 +3,11 @@ import { bindCardSwipe } from './swipe.mjs';
 import { enter, stopMotion } from './motion.mjs';
 import {
   TOPICS, SOURCE_TYPES, loadCorpus, readProgress, saveProgress, localDay, currentStreak,
-  award, dueCards, rateCard, recordAnswer, shuffle, matches, numberForm,
+  award, clockText, dueCards, rateCard, recordAnswer, shuffle, matches, numberForm, timerSeconds, todaySession, topicReview,
 } from './study.mjs';
+import { attr, bar, choices, empty, esc, itemCount, link, pageHeading, row, sectionHeading, sourceRef, topicName } from './display.mjs';
+import { casePage, casesPage, dailyHero, dailyPage, examPage, glossaryPage, glossaryResults, roadmapPage, ticketPlanMarkup } from './prep.mjs';
+import { createTelegramContest } from './telegram.mjs';
 
 const main = document.querySelector('#main');
 const navigation = document.querySelector('#navigation');
@@ -16,7 +19,7 @@ const library = { view: 'topics', topic: 'all', query: '' };
 const tabs = [
   ['home', 'Главная'], ['library', 'Материалы'], ['practice', 'Практика'], ['progress', 'Прогресс'],
 ];
-const tabFor = { lesson: 'library', source: 'library', audio: 'library', cards: 'practice', quiz: 'practice', tickets: 'practice' };
+const tabFor = { lesson: 'library', source: 'library', audio: 'library', glossary: 'library', cards: 'practice', quiz: 'practice', tickets: 'practice', daily: 'home', roadmap: 'practice', case: 'practice', cases: 'practice', exam: 'practice', contest: 'practice' };
 const correctForms = ['верный ответ', 'верных ответа', 'верных ответов'];
 const dayForms = ['день', 'дня', 'дней'];
 const lessonForms = ['занятие', 'занятия', 'занятий'];
@@ -36,15 +39,21 @@ let speechActive = false;
 let speechUtterance;
 let pendingFocus = '';
 let pressedTab;
+let glossaryQuery = '';
+let examMinutes = 4;
+let examTimer;
+let materialBack = null;
+const materialBackLabels = {
+  lesson: 'К уроку', glossary: 'К словарю', daily: 'К тренировке', exam: 'К репетиции',
+  case: 'К кейсу', quiz: 'К блицу', cards: 'К карточкам', tickets: 'К билету',
+};
 
-const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({
-  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-})[char]);
-const link = (page, id = '') => `#${page}${id ? `/${encodeURIComponent(id)}` : ''}`;
-const itemCount = (number, forms) => `${number} ${numberForm(number, forms)}`;
-const topicName = key => TOPICS[key]?.name ?? 'Курс';
-const attr = (kind, value) => `data-${kind}="${esc(value)}"`;
 const isInstalled = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const reference = (ref, prefix = '') => sourceRef(corpus, ref, prefix);
+const contest = createTelegramContest({
+  refresh: focus => { if (corpus && current.page === 'contest') redraw(focus); },
+  notify,
+});
 
 function parseRoute() {
   const [page, id] = location.hash.slice(1).split('/');
@@ -54,7 +63,7 @@ function parseRoute() {
 
 function routeDepth({ page, id }) {
   if (!tabFor[page]) return 0;
-  if (page === 'source' || page === 'audio' || (page === 'tickets' && id)) return 2;
+  if (['source', 'audio', 'case'].includes(page) || (['tickets', 'exam', 'roadmap'].includes(page) && id)) return 2;
   return 1;
 }
 
@@ -106,34 +115,12 @@ function renderChrome() {
     item.querySelector('.nav-icon').innerHTML = icon(item.dataset.nav, { filled: chosen });
   }
   const status = !navigator.onLine ? '<span class="network-status"><span aria-hidden="true"></span>Офлайн</span>' : '';
-  const install = isInstalled() ? '' : `<button class="install-button" data-action="install" aria-label="Установить приложение">${icon('download', { size: 19 })}<span>Установить</span></button>`;
+  const install = isInstalled() || contest.active() ? '' : `<button class="install-button" data-action="install" aria-label="Установить приложение">${icon('download', { size: 19 })}<span>Установить</span></button>`;
   tools.innerHTML = `${status}${install}${iconButton('settings', 'Настройки', 'settings')}`;
 }
 
 function iconButton(symbol, title, action, id = '', extra = '') {
   return `<button type="button" class="icon-button" ${attr('action', action)} ${id ? attr('id', id) : ''} aria-label="${esc(title)}" ${extra}>${icon(symbol)}</button>`;
-}
-
-function pageHeading(title, description = '', back = '') {
-  return `<div class="page-heading">${back ? `<a class="back-link" href="${back}">${icon('arrow-left', { size: 20 })} Назад</a>` : ''}<h1>${esc(title)}</h1>${description ? `<p>${esc(description)}</p>` : ''}</div>`;
-}
-
-function sectionHeading(title, label = '', url = '') {
-  return `<div class="section-heading"><h2>${esc(title)}</h2>${label ? `<a class="text-link" href="${url}">${esc(label)}${icon('chevron-right', { size: 19 })}</a>` : ''}</div>`;
-}
-
-function reference(ref, prefix = '') {
-  const source = corpus.source.get(ref?.sourceId);
-  if (!source) return '';
-  return `<a class="reference" href="${link(source.kind === 'audio' ? 'audio' : 'source', source.id)}">${icon('source', { size: 16 })}<span>${esc(prefix)}${esc(source.title)}${ref.at ? ` · ${esc(ref.at)}` : ''}</span></a>`;
-}
-
-function empty(title, detail, action = '') {
-  return `<div class="empty-state"><h2>${esc(title)}</h2><p>${esc(detail)}</p>${action}</div>`;
-}
-
-function bar(value, total, label) {
-  return `<progress class="study-bar" value="${value}" max="${Math.max(1, total)}" aria-label="${esc(label)}"></progress>`;
 }
 
 function nextLesson() {
@@ -165,14 +152,16 @@ function fastTile(action, symbol, title, detail, color, href = '') {
 
 function home() {
   const lesson = nextLesson();
-  const resume = lesson?.id === state.lastLesson && !state.lessons[lesson.id];
+  const resume = lesson && lesson.id === state.lastLesson && !state.lessons[lesson.id];
   const quizResume = state.sessions.quiz && !state.sessions.quiz.finished;
+  const today = dailyHero(state);
   return `${pageHeading(name, 'Государственное и муниципальное управление')}
-    ${lesson ? `<section class="hero" aria-labelledby="hero-title">
+    <section class="hero daily-hero" aria-labelledby="hero-title">
       <img class="hero-art" src="./assets/notebook.webp" alt="" decoding="async" fetchpriority="high">
-      <div class="hero-body"><span class="hero-time">${icon('clock', { size: 17 })} ${lesson.minutes} мин</span><h2 id="hero-title">${esc(lesson.title)}</h2>
-      <a class="button primary hero-button" href="${link('lesson', lesson.id)}">${resume ? 'Продолжить' : state.lessons[lesson.id] ? 'Открыть занятие' : 'Начать занятие'}${icon('arrow-right', { size: 20 })}</a></div>
-    </section>` : ''}
+      <div class="hero-body"><span class="hero-time">${icon('clock', { size: 17 })} ${esc(today.time)}</span><h2 id="hero-title">${esc(today.title)}</h2>
+      <p class="hero-detail">${esc(today.detail)}</p><a class="button primary hero-button" href="${today.href}">${esc(today.action)}${icon('arrow-right', { size: 20 })}</a></div>
+    </section>
+    ${lesson ? `<div class="home-reading">${row({ href: link('lesson', lesson.id), symbol: 'book', title: lesson.title, detail: `${resume ? 'Продолжить чтение' : 'Занятие курса'} · ${lesson.minutes} мин` })}</div>` : ''}
     <section class="app-section" aria-labelledby="modes-title"><div class="section-heading"><h2 id="modes-title">Быстрые режимы</h2></div>
       <div class="mode-grid">${fastTile('start-quiz', 'bolt', 'Блиц', quizResume ? 'Продолжить' : '5 вопросов', 'lime')}${fastTile('start-cards', 'layers', 'Карточки', reviewLabel('Вспомнить'), 'mint')}${fastTile('', 'list', 'Билеты', 'К экзамену', 'lavender', link('tickets'))}</div>
     </section>
@@ -182,10 +171,6 @@ function home() {
 function sourceKind(source) {
   const duration = source.duration ? ` · ${Math.max(1, Math.round(source.duration / 60))} мин` : '';
   return `${SOURCE_TYPES[source.kind] ?? 'Источник'}${source.year ? ` · ${source.year}` : ''}${duration}`;
-}
-
-function row({ href, symbol, title, detail, color = 'mint', end }) {
-  return `<a class="list-row" href="${href}"><span class="row-icon ${color}">${icon(symbol, { size: 22 })}</span><span class="row-text"><strong>${esc(title)}</strong><small>${esc(detail)}</small></span><span class="row-end">${icon(end ?? 'chevron-right', { size: 21 })}</span></a>`;
 }
 
 function lessonRow(lesson) {
@@ -226,7 +211,7 @@ function libraryPage() {
   const showTopics = ['topics', 'stances', 'saved'].includes(library.view);
   return `${pageHeading('Материалы', 'Конспекты лекций, статьи и аудиообзоры')}
     <div class="library-tools"><label class="search-field">${icon('search', { size: 22 })}<span class="sr-only">Поиск по материалам</span><input id="library-query" type="search" placeholder="Тема, автор или понятие" value="${esc(library.query)}" autocomplete="off"></label>
-    <div class="filter-list filter-views" aria-label="Виды материалов">${filter('library-view', library.view, views)}</div>
+    <div class="filter-list filter-views" aria-label="Виды материалов">${filter('library-view', library.view, views)}<a class="filter-chip glossary-link" href="${link('glossary')}">Словарь${icon('chevron-right', { size: 16 })}</a></div>
     ${showTopics ? `<div class="filter-list filter-topics" aria-label="Разделы курса">${filter('topic', library.topic, [['all', 'Все темы'], ...Object.entries(TOPICS).map(([id, value]) => [id, value.name])])}</div>` : ''}</div>
     <div id="library-results" class="library-results" aria-live="polite">${libraryResults()}</div>`;
 }
@@ -261,7 +246,7 @@ function sourcePage(source) {
   const related = relatedLessons(source);
   const info = [sourceKind(source), source.byline].filter(Boolean).join(' · ');
   const published = source.url && /^https:\/\//.test(source.url);
-  return `<div class="reader">${pageHeading(source.title, info, link('library'))}<div class="point source-card"><h2>${published ? 'Публикация' : 'Файл в архиве'}</h2><p class="filename">${esc(source.file)}</p>${source.note ? `<p>${esc(source.note)}</p>` : ''}${published ? `<p><a class="text-link" href="${esc(source.url)}" target="_blank" rel="noopener noreferrer">Открыть публикацию${icon('arrow-right', { size: 18 })}</a></p>` : ''}</div>
+  return `<div class="reader">${pageHeading(source.title, info, materialBack?.href ?? link('library'), materialBack?.label ?? 'Материалы')}<div class="point source-card"><h2>${published ? 'Публикация' : 'Файл в архиве'}</h2><p class="filename">${esc(source.file)}</p>${source.note ? `<p>${esc(source.note)}</p>` : ''}${published ? `<p><a class="text-link" href="${esc(source.url)}" target="_blank" rel="noopener noreferrer">Открыть публикацию${icon('arrow-right', { size: 18 })}</a></p>` : ''}</div>
     ${related.length ? `<section class="app-section">${sectionHeading('Занятия по источнику')}<div class="list-stack">${related.map(lessonRow).join('')}</div></section>` : ''}</div>`;
 }
 
@@ -274,7 +259,7 @@ function audioPage(source) {
   if (!source || source.kind !== 'audio') return missing('Аудиообзор', 'library');
   const chapters = source.chapters ?? [];
   const related = relatedLessons(source);
-  return `<div class="reader">${pageHeading(source.title, sourceKind(source), link('library'))}
+  return `<div class="reader">${pageHeading(source.title, sourceKind(source), materialBack?.href ?? link('library'), materialBack?.label ?? 'Материалы')}
     <div class="point source-card"><h2>Прослушать запись</h2><p class="filename">${esc(source.file)}</p><p>Выберите этот файл на телефоне. Запись воспроизводится с устройства.</p>
     ${source.note ? `<p>${esc(source.note)}</p>` : ''}
     <label class="file-picker button secondary">${icon('headphones', { size: 20 })}Выбрать аудиофайл<input id="audio-file" type="file" accept="audio/*,.m4a,.mp3,.wav,.ogg,.opus,.aac,.flac" aria-label="Выбрать аудиофайл"></label>
@@ -291,20 +276,27 @@ function practicePage() {
   const mistakes = corpus.questions.filter(question => state.quiz[question.id]?.lastCorrect === false).length;
   const quizResume = state.sessions.quiz && !state.sessions.quiz.finished;
   const cardResume = state.sessions.cards && !state.sessions.cards.finished;
+  const today = dailyHero(state);
   return `${pageHeading('Практика', 'Вспомните главное перед парой или экзаменом')}
+    <div class="practice-today">${row({ href: link('daily'), symbol: 'clock', title: today.title, detail: today.time, color: 'lime' })}</div>
     <div class="practice-grid"><section class="practice-block"><div class="practice-intro"><span class="mode-icon lime">${icon('bolt')}</span><h2>Блиц</h2><p>Выберите ответ и сразу проверьте себя.</p></div>
     <div class="list-stack">${practiceOption('start-quiz', 'play', quizResume ? 'Продолжить блиц' : '5 вопросов', 'Короткий раунд в дороге', 'lime')}${practiceOption('fresh-quiz', 'list', '10 вопросов', 'Тренировка перед парой', 'mint', '10')}${mistakes ? practiceOption('mistakes', 'repeat', 'Повторить ошибки', itemCount(mistakes, questionForms), 'amber') : ''}</div></section>
     <section class="practice-block"><div class="practice-intro"><span class="mode-icon mint">${icon('layers')}</span><h2>Карточки</h2><p>Сначала ответьте по памяти, затем сверяйтесь.</p></div>
     <div class="list-stack">${practiceOption('start-cards', 'play', cardResume ? 'Продолжить повторение' : 'Повторить карточки', reviewLabel('Всё повторено'), 'mint')}${practiceOption('all-cards', 'layers', 'Вся колода', itemCount(corpus.cards.length, cardForms), 'mint')}</div></section></div>
-    <section class="app-section">${sectionHeading('Билеты к экзамену')}<div class="list-stack">${row({ href: link('tickets'), symbol: 'list', title: 'Открыть список билетов', detail: `${corpus.tickets.length} в комплекте на 2026–2027 учебный год`, color: 'lavender' })}</div></section>`;
+    <section class="app-section">${sectionHeading('Активная подготовка')}<div class="prep-link-grid">
+    ${row({ href: link('roadmap'), symbol: 'layers', title: 'Темы курса', detail: 'Отдельные раунды по каждому разделу' })}
+    ${row({ href: link('cases'), symbol: 'book', title: 'Мини-кейсы', detail: 'Применить теорию к ситуации' })}
+    ${row({ href: link('tickets'), symbol: 'list', title: 'Билеты и планы', detail: `${corpus.tickets.length} билетов к экзамену`, color: 'lavender' })}
+    ${row({ href: link('exam'), symbol: 'clock', title: 'Репетиция экзамена', detail: 'Таймер ответа и самопроверка', color: 'lavender' })}
+    </div></section><section class="app-section">${sectionHeading('С друзьями')}<div class="list-stack">${row({ href: link('contest'), symbol: 'trophy', title: 'Соревнование в Telegram', detail: 'Общий раунд и рейтинг', color: 'amber' })}</div></section>`;
 }
 
-function startCards({ lessonId = '', all = false, force = false } = {}) {
+function startCards({ lessonId = '', topic = '', all = false, force = false } = {}) {
   if (!force && state.sessions.cards && !state.sessions.cards.finished) {
     go('cards');
     return;
   }
-  const pool = lessonId ? corpus.cards.filter(card => card.lessonId === lessonId) : corpus.cards;
+  const pool = corpus.cards.filter(card => (!lessonId || card.lessonId === lessonId) && (!topic || corpus.lesson.get(card.lessonId)?.topic === topic));
   const due = dueCards(pool, state);
   const items = (all || lessonId || !due.length ? pool : due).slice(0, all ? pool.length : 8);
   state.sessions.cards = { ids: items.map(item => item.id), index: 0, shown: {}, rated: {}, xp: 0, finished: false };
@@ -364,15 +356,15 @@ function applyRating(recalled) {
   enter(main.querySelector(next ? '.flash-content' : '.result-panel'), next ? 'step' : 'feedback');
 }
 
-function startQuiz(length = 5, mode = 'normal', force = false) {
+function startQuiz(length = 5, mode = 'normal', force = false, topic = '') {
   const existing = state.sessions.quiz;
   if (!force && existing && !existing.finished) {
     go('quiz');
     return;
   }
-  const pool = corpus.questions.filter(question => mode !== 'mistakes' || state.quiz[question.id]?.lastCorrect === false);
+  const pool = corpus.questions.filter(question => (mode !== 'mistakes' || state.quiz[question.id]?.lastCorrect === false) && (!topic || corpus.lesson.get(question.lessonId)?.topic === topic));
   const items = shuffle(pool).slice(0, length);
-  state.sessions.quiz = { ids: items.map(question => question.id), index: 0, chosen: {}, xp: 0, finished: false, mode,
+  state.sessions.quiz = { ids: items.map(question => question.id), index: 0, chosen: {}, xp: 0, finished: false, mode, topic,
     order: Object.fromEntries(items.map(question => [question.id, shuffle(question.options.map((_, index) => index))])) };
   persist();
   go('quiz');
@@ -392,13 +384,10 @@ function quizPage() {
   const picked = session.chosen[question.id];
   const answered = Number.isInteger(picked);
   const isRight = picked === question.answer;
-  return `<div class="session">${pageHeading(session.mode === 'mistakes' ? 'Повтор ошибок' : 'Блиц', '', link('practice'))}
+  return `<div class="session">${pageHeading(session.mode === 'mistakes' ? 'Повтор ошибок' : 'Блиц', session.topic ? topicName(session.topic) : '', link('practice'))}
     <div class="session-progress"><span>Вопрос ${session.index + 1} из ${session.ids.length}</span><span>${Object.keys(session.chosen).length} отвечено</span></div>${bar(Object.keys(session.chosen).length, session.ids.length, 'Вопросов отвечено')}
     <section class="question-block" aria-labelledby="question-title"><h2 id="question-title" tabindex="-1">${esc(question.prompt)}</h2>
-    <div class="quiz-choices">${session.order[question.id].map((option, order) => {
-      const tone = answered ? option === question.answer ? ' correct' : option === picked ? ' incorrect' : '' : '';
-      return `<button class="choice${tone}" type="button" data-action="answer" data-id="${option}" ${answered ? 'disabled' : ''}><span class="choice-letter">${'АБВГ'[order]}</span><span>${esc(question.options[option])}</span>${tone ? `<span class="choice-status"><span class="sr-only">${tone === ' correct' ? 'Верный ответ' : 'Ошибка'}</span>${icon(tone === ' correct' ? 'check' : 'close', { size: 20 })}</span>` : ''}</button>`;
-    }).join('')}</div></section>
+    ${choices({ options: question.options, order: session.order[question.id], picked, answer: question.answer, action: 'answer' })}</section>
     ${answered ? `<div class="quiz-feedback${isRight ? ' correct' : ' incorrect'}" id="quiz-feedback" tabindex="-1"><strong>${isRight ? 'Верно' : 'Разберём ответ'}</strong><p>${esc(question.explanation)}</p>${reference(question.ref)}</div><button class="button primary next-quiz" type="button" data-action="quiz-next">${session.index + 1 === session.ids.length ? 'Показать результат' : 'Дальше'}${icon('arrow-right', { size: 20 })}</button>` : ''}</div>`;
 }
 
@@ -417,12 +406,15 @@ function answerQuestion(option) {
 function ticketPage(ticket) {
   if (current.id && !ticket) return missing('Экзаменационный билет', 'tickets');
   if (!ticket) return `<div class="reader">${pageHeading('Экзаменационные билеты', 'ТиМ СГУ · 2026–2027 учебный год', link('practice'))}<button type="button" class="button primary random-ticket" data-action="random-ticket">${icon('repeat', { size: 20 })}Случайный билет</button><div class="ticket-grid">${corpus.tickets.map((item, index) => row({ href: link('tickets', item.id), title: item.title, symbol: 'list', detail: itemCount(item.prompts.length, questionForms), end: state.days[localDay()]?.[`ticket:${item.id}`] ? 'check' : 'chevron-right', color: index % 2 ? 'mint' : 'lavender' })).join('')}</div></div>`;
-  const lessons = (ticket.lessonIds ?? []).map(id => corpus.lesson.get(id)).filter(lesson => lesson?.exam);
+  const lessons = (ticket.lessonIds ?? []).map(id => corpus.lesson.get(id)).filter(Boolean);
+  const plans = ticketPlanMarkup(corpus, ticket);
   const practiced = Boolean(state.days[localDay()]?.[`ticket:${ticket.id}`]);
   return `<div class="reader">${pageHeading(ticket.title, 'Экзаменационный билет', link('tickets'))}
     <div class="point ticket-prompts"><h2>Вопросы</h2><ol>${ticket.prompts.map(prompt => `<li>${esc(prompt)}</li>`).join('')}</ol>${reference(ticket.ref)}</div>
-    ${lessons.length ? `<section class="app-section">${sectionHeading('Планы по темам билета')}${lessons.map(lesson => `<details class="disclosure"><summary>${esc(lesson.title)}${icon('chevron-right', { size: 20 })}</summary><div><h2>${esc(lesson.exam.question)}</h2><ol>${lesson.exam.outline.map(item => `<li>${esc(item)}</li>`).join('')}</ol>${reference(lesson.exam.ref ?? lesson.points[0]?.ref)}</div></details>`).join('')}</section>` : ''}
-    <div class="action-row"><button type="button" class="button primary" data-action="practice-ticket" data-id="${esc(ticket.id)}" ${practiced ? 'disabled' : ''}>${icon('check', { size: 20 })}${practiced ? 'Отрепетировано сегодня' : 'Ответил вслух'}</button><button type="button" class="button secondary" data-action="random-ticket">Следующий случайный</button></div></div>`;
+    <div class="action-row"><a class="button primary" href="${link('exam', ticket.id)}">${icon('clock', { size: 20 })}Репетировать</a><button type="button" class="button secondary" data-action="practice-ticket" data-id="${esc(ticket.id)}" ${practiced ? 'disabled' : ''}>${icon('check', { size: 20 })}${practiced ? 'Отрепетировано сегодня' : 'Ответил вслух'}</button></div>
+    ${plans ? `<section class="app-section">${sectionHeading('Планы ответов')}${plans}</section>` : ''}
+    ${lessons.length ? `<section class="app-section">${sectionHeading('Связанные занятия')}<div class="list-stack">${lessons.map(lessonRow).join('')}</div></section>` : ''}
+    <div class="action-row"><button type="button" class="button secondary" data-action="random-ticket">Следующий случайный</button></div></div>`;
 }
 
 function progressPage() {
@@ -438,10 +430,14 @@ function progressPage() {
     return `<li ${active ? 'class="studied"' : ''} ${index === 6 ? 'aria-current="date"' : ''}><span>${esc(label)}</span><span class="day-mark" aria-label="${active ? 'Было занятие' : 'Без занятий'}">${active ? icon('check', { size: 16 }) : date.getDate()}</span></li>`;
   }).join('');
   const badges = [['Первое занятие', 'Пройти одно занятие', complete > 0], ['Вспомнил главное', 'Проверить 10 карточек', reviewed >= 10], ['Три дня подряд', 'Заниматься три дня подряд', longestStreak() >= 3]];
+  const review = topicReview(corpus, state).slice(0, 3);
+  const lastExam = state.examResults.find(result => corpus.ticket.has(result.ticketId));
   return `${pageHeading('Прогресс', 'Занятия и повторения на этом устройстве')}${metrics()}
     <div class="progress-grid app-section"><section class="progress-panel"><h2>Последние 7 дней</h2><ol class="week-strip">${weekdays}</ol></section>
     <section class="progress-panel"><h2>Пройдено по курсу</h2><p>${complete} из ${itemCount(corpus.lessons.length, lessonForms)}</p>${bar(complete, corpus.lessons.length, 'Занятий пройдено')}</section></div>
-    <section class="app-section">${sectionHeading('К повторению')}<div class="list-stack">${practiceOption('start-cards', 'layers', 'Карточки', reviewLabel('На сегодня всё повторено'), 'mint')}${practiceOption(mistakes ? 'mistakes' : 'start-quiz', 'repeat', mistakes ? itemCount(mistakes, questionForms) : 'Новый раунд', 'amber')}${practiceOption('open-saved', 'favorite', 'Закладки', `${saved} сохранено`, 'lavender')}</div></section>
+    <section class="app-section">${sectionHeading('К повторению')}<div class="list-stack">${practiceOption('start-cards', 'layers', 'Карточки', reviewLabel('На сегодня всё повторено'), 'mint')}${practiceOption(mistakes ? 'mistakes' : 'start-quiz', 'repeat', mistakes ? 'Ошибки блица' : 'Блиц', mistakes ? itemCount(mistakes, questionForms) : 'Новый раунд', 'amber')}${practiceOption('open-saved', 'favorite', 'Закладки', `${saved} сохранено`, 'lavender')}</div></section>
+    ${review.length ? `<section class="app-section">${sectionHeading('Темы для повторения')}<div class="list-stack">${review.map(([topic]) => row({ href: link('roadmap', topic), symbol: 'repeat', title: topicName(topic), detail: 'Есть ошибки или трудные ответы', color: 'amber' })).join('')}</div></section>` : ''}
+    ${lastExam ? `<section class="app-section">${sectionHeading('Последняя репетиция')}<div class="list-stack">${row({ href: link('exam', lastExam.ticketId), symbol: 'clock', title: corpus.ticket.get(lastExam.ticketId).title, detail: `${lastExam.score} из ${lastExam.total} критериев самооценки`, color: 'lavender' })}</div></section>` : ''}
     <section class="app-section">${sectionHeading('Достижения')}<div class="achievements">${badges.map(([title, detail, earned]) => `<div class="achievement ${earned ? 'earned' : ''}"><span class="row-icon ${earned ? 'amber' : 'mint'}">${icon(earned ? 'trophy' : 'info', { size: 22 })}</span><strong>${esc(title)}</strong><span>${esc(earned ? 'Получено' : detail)}</span></div>`).join('')}</div></section>`;
 }
 
@@ -464,6 +460,11 @@ const pages = {
   source: () => sourcePage(corpus.source.get(current.id)), audio: () => audioPage(corpus.source.get(current.id)),
   practice: practicePage, cards: deckPage, quiz: quizPage,
   tickets: () => ticketPage(corpus.ticket.get(current.id)), progress: progressPage,
+  daily: () => dailyPage(corpus, state), roadmap: () => roadmapPage(corpus, state, current.id),
+  glossary: () => glossaryPage(corpus, glossaryQuery),
+  cases: () => casesPage(corpus, state, current.id), case: () => casePage(corpus, state, corpus.case.get(current.id)),
+  exam: () => current.id && !corpus.ticket.has(current.id) ? missing('Репетиция экзамена', 'exam') : examPage(corpus, state, corpus.ticket.get(current.id), examMinutes),
+  contest: contest.render,
 };
 
 function redraw(focus = '') {
@@ -471,6 +472,7 @@ function redraw(focus = '') {
   cleanSwipe = undefined;
   main.dataset.page = current.page;
   main.innerHTML = pages[current.page]();
+  syncExamClock();
   const heading = main.querySelector('h1');
   document.title = `${heading?.textContent ?? name} · Перед парой`;
   const card = main.querySelector('.flash-card');
@@ -487,6 +489,10 @@ function showPage({ takeFocus = false } = {}) {
   current = parseRoute();
   const changed = current.page !== previous.page || current.id !== previous.id;
   if (changed) stopMotion(main);
+  if (changed && ['source', 'audio'].includes(current.page)) {
+    const label = materialBackLabels[previous.page];
+    materialBack = label ? { href: link(previous.page, previous.id), label } : null;
+  }
   if (audioObjectUrl && changed) {
     main.querySelector('audio')?.pause();
     URL.revokeObjectURL(audioObjectUrl);
@@ -495,11 +501,16 @@ function showPage({ takeFocus = false } = {}) {
   if (speechActive && changed) stopSpeech();
   renderChrome();
   if (!corpus) return;
+  if (current.page === 'daily') {
+    const plan = todaySession(corpus, state);
+    if (plan !== state.daily) { state.daily = plan; persist(); }
+  }
   if (current.page === 'lesson' && corpus.lesson.has(current.id) && !state.lessons[current.id] && current.id !== state.lastLesson) {
     state.lastLesson = current.id;
     persist();
   }
   redraw(takeFocus ? 'h1' : '');
+  if (current.page === 'contest') contest.open();
   if (takeFocus) {
     window.scrollTo(0, 0);
     if (changed) enter(main, routeEffect(previous, current));
@@ -623,6 +634,104 @@ function seekChapter(seconds) {
   player.play().catch(() => { if (player.error) notify('Не удалось воспроизвести этот файл.'); });
 }
 
+function renderPrepFeedback() {
+  redraw('#prep-feedback');
+  enter(main.querySelector('#prep-feedback'), 'feedback');
+  main.querySelector('.prep-actions')?.scrollIntoView({ block: 'nearest' });
+}
+
+function dailyRecall(recalled) {
+  const session = state.daily;
+  const step = session?.steps[session.index];
+  if (!step || !session.open[session.index] || Object.hasOwn(session.results, session.index)) return;
+  if (step.type === 'card') session.xp += rateCard(state, step.id, recalled);
+  else if (step.type === 'oral') {
+    state.oralNotes[step.id] = recalled;
+    session.xp += award(state, `oral:${step.id}`, 3);
+  } else return;
+  session.results[session.index] = { ok: recalled };
+  advanceDaily();
+}
+
+function dailyAnswer(pick) {
+  const session = state.daily;
+  const step = session?.steps[session.index];
+  if (!step || Object.hasOwn(session.results, session.index)) return;
+  const question = step.type === 'case' ? corpus.case.get(step.id) : corpus.question.get(step.id);
+  if (!question?.options[pick]) return;
+  const ok = pick === question.answer;
+  session.results[session.index] = { pick, ok };
+  session.xp += recordAnswer(state, question.id, ok);
+  persist();
+  renderPrepFeedback();
+}
+
+function advanceDaily() {
+  const session = state.daily;
+  if (!session || session.finished || !Object.hasOwn(session.results, session.index)) return;
+  if (session.index + 1 < session.steps.length) session.index += 1;
+  else {
+    session.finished = true;
+    session.xp += award(state, `daily:${session.date}`, 5);
+    state.dailyDone[session.date] = { steps: session.steps.length, focus: session.focus };
+  }
+  persist();
+  redraw(session.finished ? '.result-panel' : '#prep-prompt');
+  window.scrollTo(0, 0);
+  enter(main.querySelector(session.finished ? '.result-panel' : '[data-prep-step]'), 'feedback');
+}
+
+function answerCase(pick) {
+  const scenario = corpus.case.get(current.id);
+  if (!scenario?.options[pick] || Object.hasOwn(state.casePicks, scenario.id)) return;
+  state.casePicks[scenario.id] = pick;
+  recordAnswer(state, scenario.id, pick === scenario.answer);
+  persist();
+  renderPrepFeedback();
+}
+
+function syncExamClock() {
+  clearInterval(examTimer);
+  const attempt = current.page === 'exam' && state.examSessions[current.id];
+  const clock = document.querySelector('#exam-clock');
+  if (attempt?.phase !== 'running' || !clock) return;
+  const update = () => {
+    const remaining = timerSeconds(attempt.endAt);
+    const text = clockText(remaining);
+    if (clock.textContent !== text) clock.textContent = text;
+    if (!remaining) {
+      clearInterval(examTimer);
+      main.querySelector('#exam-clock-label').textContent = 'Время вышло. Можно перейти к сверке.';
+    }
+  };
+  if (timerSeconds(attempt.endAt)) examTimer = setInterval(update, 250);
+  update();
+}
+
+function startExam(id) {
+  if (!corpus.ticket.has(id) || state.examSessions[id]) return;
+  state.examSessions[id] = { phase: 'running', endAt: Date.now() + examMinutes * 60_000, checked: [] };
+  persist();
+  redraw('#exam-clock');
+}
+
+function reviewExam(id) {
+  const attempt = state.examSessions[id];
+  if (attempt?.phase !== 'running') return;
+  attempt.phase = 'review';
+  persist();
+  redraw('#exam-review h2');
+  window.scrollTo(0, 0);
+  enter(main.querySelector('#exam-review'), 'feedback');
+}
+
+function examChecks(form) {
+  const plans = corpus.examPlan.get(current.id) ?? [];
+  const allowed = new Set(plans.flatMap(plan => plan.check.map((_, index) => `${plan.number}:${index}`)));
+  const checked = [...new Set(new FormData(form).getAll('criterion'))].filter(key => allowed.has(key));
+  return { score: checked.length, total: allowed.size, checked };
+}
+
 const actions = {
   settings: () => renderDialog(), 'close-dialog': () => dialog.close(), install: installApp,
   'library-view': id => changeLibrary(id), topic: id => changeLibrary(library.view, id),
@@ -630,6 +739,8 @@ const actions = {
   bookmark, speak: speakLesson, complete: finishLesson,
   'start-cards': () => startCards(), 'all-cards': () => startCards({ all: true, force: true }),
   'lesson-cards': lessonId => startCards({ lessonId, force: true }),
+  'topic-cards': topic => startCards({ topic, force: true }),
+  'topic-quiz': topic => startQuiz(5, 'normal', true, topic),
   'card-step': id => moveCard(Number(id), Number(id) > 0 ? '#card-next' : '#card-prev'),
   reveal: () => {
     const session = state.sessions.cards;
@@ -647,6 +758,20 @@ const actions = {
     if (ticket) go('tickets', ticket.id);
   },
   'practice-ticket': reviewTicket, chapter: seekChapter,
+  'daily-reveal': () => {
+    const session = state.daily;
+    if (!session || session.finished) return;
+    session.open[session.index] = true;
+    persist();
+    renderPrepFeedback();
+  },
+  'daily-rate': id => dailyRecall(id === 'good'), 'daily-answer': id => dailyAnswer(Number(id)), 'daily-next': advanceDaily,
+  'case-answer': id => answerCase(Number(id)), 'retry-case': id => { delete state.casePicks[id]; persist(); redraw('#prep-prompt'); },
+  'exam-random': () => { const ticket = corpus.tickets[Math.floor(Math.random() * corpus.tickets.length)]; if (ticket) go('exam', ticket.id); },
+  'exam-minutes': value => { if ([2, 4, 6].includes(Number(value))) { examMinutes = Number(value); redraw(pendingFocus); } },
+  'exam-start': startExam, 'exam-review': reviewExam,
+  'exam-restart': id => { delete state.examSessions[id]; persist(); redraw('[data-action="exam-start"]'); },
+  ...contest.actions,
 };
 
 function releaseTab(event) {
@@ -678,13 +803,23 @@ document.addEventListener('click', event => {
 });
 
 document.addEventListener('input', event => {
-  if (event.target.id !== 'library-query') return;
-  library.query = event.target.value;
-  document.querySelector('#library-results').innerHTML = libraryResults();
+  const target = event.target;
+  if (target.id === 'library-query') {
+    library.query = target.value;
+    document.querySelector('#library-results').innerHTML = libraryResults();
+  }
+  if (target.id === 'glossary-query') {
+    glossaryQuery = target.value;
+    document.querySelector('#glossary-results').innerHTML = glossaryResults(corpus, glossaryQuery);
+  }
 });
 
 document.addEventListener('change', event => {
   const target = event.target;
+  if (target.name === 'criterion' && target.form?.id === 'exam-review' && state.examSessions[current.id]?.phase === 'review') {
+    state.examSessions[current.id].checked = examChecks(target.form).checked;
+    persist();
+  }
   if (target.name === 'platform' || target.name === 'transparency') {
     if (target.name === 'platform') state.settings.platform = target.value;
     else state.settings.transparency = target.checked;
@@ -702,6 +837,21 @@ document.addEventListener('change', event => {
   }
 });
 
+document.addEventListener('submit', event => {
+  if (event.target.id !== 'exam-review') return;
+  event.preventDefault();
+  if (state.examSessions[current.id]?.phase !== 'review') return;
+  const { score, total } = examChecks(event.target);
+  const result = { ticketId: current.id, date: localDay(), score, total };
+  state.examSessions[current.id] = { ...result, phase: 'result' };
+  state.examResults = [result, ...state.examResults].slice(0, 20);
+  award(state, `ticket:${current.id}`, 8);
+  persist();
+  redraw('.result-panel');
+  window.scrollTo(0, 0);
+  enter(main.querySelector('.result-panel'), 'feedback');
+});
+
 main.addEventListener('keydown', event => {
   if (!event.target.classList.contains('flash-card') || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
   event.preventDefault();
@@ -716,6 +866,9 @@ window.addEventListener('appinstalled', () => { installPrompt = undefined; rende
 
 async function bootstrap() {
   setPlatform();
+  const launch = contest.initialize();
+  if (contest.active()) document.documentElement.dataset.telegramActive = 'true';
+  if (launch && (!location.hash || location.hash === '#home')) history.replaceState(null, '', launch);
   showPage();
   try {
     corpus = await loadCorpus();
