@@ -10,6 +10,7 @@ const FLICK_DISTANCE = 22;
 const FLICK_SPEED = .48;
 const EDGE_SCALE = .48;
 const EDGE_LENGTH = 128;
+const GLIDE_TIME = 120;
 
 export function bindCardSwipe(root, onMove, canMove) {
   const document = root.ownerDocument;
@@ -22,6 +23,7 @@ export function bindCardSwipe(root, onMove, canMove) {
   let frame = 0;
   let offset = 0;
   let desiredOffset = 0;
+  let gliding = false;
   let suppressClickUntil = 0;
 
   function draw(distance) {
@@ -32,6 +34,7 @@ export function bindCardSwipe(root, onMove, canMove) {
   function cancelFrame() {
     view.cancelAnimationFrame(frame);
     frame = 0;
+    gliding = false;
   }
 
   function settle(releaseVelocity = 0) {
@@ -60,11 +63,46 @@ export function bindCardSwipe(root, onMove, canMove) {
     frame = view.requestAnimationFrame(tick);
   }
 
+  function glide(direction, releaseVelocity) {
+    cancelFrame();
+    if (reducedMotion.matches) {
+      draw(0);
+      onMove(direction);
+      return;
+    }
+
+    const start = view.performance.now();
+    const initial = offset;
+    const speed = Math.max(0, Math.min(1.2, -direction * releaseVelocity));
+    const travel = Math.max(26, speed * GLIDE_TIME * .52);
+    gliding = true;
+
+    function tick(now) {
+      const progress = Math.max(0, (now - start) / GLIDE_TIME);
+      if (progress >= 1 || reducedMotion.matches) {
+        frame = 0;
+        gliding = false;
+        if (root.isConnected && canMove(direction)) onMove(direction);
+        draw(0);
+        return;
+      }
+
+      // Start at the rendered position and release speed, then decelerate into the swap.
+      const eased = progress ** 2 * (3 - 2 * progress);
+      const momentum = progress * (1 - progress) ** 2 * speed * GLIDE_TIME;
+      draw(initial - direction * (travel * eased + momentum));
+      frame = view.requestAnimationFrame(tick);
+    }
+
+    frame = view.requestAnimationFrame(tick);
+  }
+
   function start(event) {
     if (gesture || !event.isPrimary || event.button !== 0 || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
     const target = event.target instanceof view.Element ? event.target : root;
     const interactive = target.closest(INTERACTIVE);
-    if (interactive && interactive !== root && root.contains(interactive)) return;
+    const control = interactive && interactive !== root && root.contains(interactive);
+    if (control && !gliding) return;
 
     cancelFrame();
     gesture = {
@@ -73,7 +111,7 @@ export function bindCardSwipe(root, onMove, canMove) {
       y: event.clientY,
       from: offset,
       width: root.clientWidth,
-      axis: null,
+      axis: control ? "control" : null,
       samples: [{ x: event.clientX, time: event.timeStamp }]
     };
   }
@@ -93,7 +131,7 @@ export function bindCardSwipe(root, onMove, canMove) {
   }
 
   function move(event) {
-    if (gesture?.id !== event.pointerId) return;
+    if (gesture?.id !== event.pointerId || gesture.axis === "control") return;
     const dx = event.clientX - gesture.x;
     const dy = event.clientY - gesture.y;
     const horizontal = Math.abs(dx);
@@ -148,8 +186,8 @@ export function bindCardSwipe(root, onMove, canMove) {
     const id = gesture.id;
     gesture = null;
     if (root.hasPointerCapture(id)) root.releasePointerCapture(id);
-    settle(velocity);
-    if (direction) onMove(direction);
+    if (direction) glide(direction, velocity);
+    else settle(velocity);
   }
 
   root.addEventListener("pointerdown", start, { signal });
@@ -170,7 +208,10 @@ export function bindCardSwipe(root, onMove, canMove) {
   document.addEventListener("pointermove", move, { signal });
   document.addEventListener("pointerup", finish, { signal });
   document.addEventListener("pointercancel", (event) => finish(event, true), { signal });
-  view.addEventListener("blur", () => finish(null, true), { signal });
+  view.addEventListener("blur", () => {
+    if (gliding) settle();
+    else finish(null, true);
+  }, { signal });
 
   return () => {
     listeners.abort();

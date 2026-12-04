@@ -1,5 +1,6 @@
 import { icon } from './icons.mjs';
 import { bindCardSwipe } from './swipe.mjs';
+import { enter, stopMotion } from './motion.mjs';
 import {
   TOPICS, SOURCE_TYPES, loadCorpus, readProgress, saveProgress, localDay, currentStreak,
   award, dueCards, rateCard, recordAnswer, shuffle, matches, numberForm,
@@ -34,6 +35,7 @@ let audioObjectUrl;
 let speechActive = false;
 let speechUtterance;
 let pendingFocus = '';
+let pressedTab;
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -48,6 +50,18 @@ function parseRoute() {
   const [page, id] = location.hash.slice(1).split('/');
   if (!allPages.has(page)) return { page: 'home', id: '' };
   try { return { page, id: decodeURIComponent(id ?? '') }; } catch { return { page, id: '' }; }
+}
+
+function routeDepth({ page, id }) {
+  if (!tabFor[page]) return 0;
+  if (page === 'source' || page === 'audio' || (page === 'tickets' && id)) return 2;
+  return 1;
+}
+
+function routeEffect(previous, next) {
+  const depth = routeDepth(next);
+  if (!depth && next.page !== tabFor[previous.page]) return 'tab';
+  return depth < routeDepth(previous) ? 'back' : 'open';
 }
 
 function go(page, id = '') {
@@ -314,10 +328,10 @@ function deckPage() {
   return `<div class="session">${pageHeading('Карточки', '', link('practice'))}
     <div class="session-progress"><span>${session.index + 1} из ${session.ids.length}</span><span>${Object.keys(session.rated).length} проверено</span></div>${bar(Object.keys(session.rated).length, session.ids.length, 'Карточек проверено')}
     <article class="flash-card" tabindex="0" aria-label="Карточка ${session.index + 1} из ${session.ids.length}">
-      <span class="lesson-meta">${esc(topicName(lesson?.topic))}</span><h2>${esc(card.front)}</h2>
-      ${shown ? `<div class="flash-answer"><p>${esc(card.back)}</p>${reference(card.ref)}</div>` : '<button type="button" id="flip-button" class="button secondary" data-action="reveal">Показать ответ</button>'}
+      <div class="flash-content"><span class="lesson-meta">${esc(topicName(lesson?.topic))}</span><h2>${esc(card.front)}</h2>
+      <div class="flash-answer" ${shown ? '' : 'data-veiled aria-hidden="true" inert'}><p>${esc(card.back)}</p>${reference(card.ref)}</div></div>
     </article>
-    ${shown ? `<div class="card-rate">${rated ? marked : `<button type="button" class="button secondary" id="rate-again" data-action="rate" data-id="again">${icon('repeat', { size: 20 })}Ещё раз</button><button type="button" class="button primary" data-action="rate" data-id="good">${icon('check', { size: 20 })}Помню</button>`}</div>` : ''}
+    <div class="card-rate">${!shown ? '<button type="button" id="flip-button" class="button primary" data-action="reveal">Показать ответ</button>' : rated ? marked : `<button type="button" class="button secondary" id="rate-again" data-action="rate" data-id="again">${icon('repeat', { size: 20 })}Ещё раз</button><button type="button" class="button primary" data-action="rate" data-id="good">${icon('check', { size: 20 })}Помню</button>`}</div>
     <div class="card-travel"><button type="button" class="button quiet" id="card-prev" data-action="card-step" data-id="-1" ${session.index === 0 ? 'disabled' : ''}>${icon('chevron-left', { size: 20 })}Назад</button><span>Свайп или кнопки</span><button type="button" class="button quiet" id="card-next" data-action="card-step" data-id="1" ${session.index + 1 >= session.ids.length ? 'disabled' : ''}>Дальше${icon('chevron-right', { size: 20 })}</button></div></div>`;
 }
 
@@ -332,6 +346,7 @@ function moveCard(direction, focus = '') {
   state.sessions.cards.index += direction;
   persist();
   redraw(focus);
+  enter(main.querySelector('.flash-content'), 'step', direction);
 }
 
 function applyRating(recalled) {
@@ -346,6 +361,7 @@ function applyRating(recalled) {
   else session.finished = true;
   persist();
   redraw(next ? '#flip-button' : '.result-panel');
+  enter(main.querySelector(next ? '.flash-content' : '.result-panel'), next ? 'step' : 'feedback');
 }
 
 function startQuiz(length = 5, mode = 'normal', force = false) {
@@ -394,7 +410,8 @@ function answerQuestion(option) {
   session.xp += recordAnswer(state, question.id, option === question.answer);
   persist();
   redraw('#quiz-feedback');
-  document.querySelector('#quiz-feedback')?.scrollIntoView({ block: 'nearest' });
+  enter(main.querySelector('#quiz-feedback'), 'feedback');
+  main.querySelector('.next-quiz')?.scrollIntoView({ block: 'nearest' });
 }
 
 function ticketPage(ticket) {
@@ -468,12 +485,14 @@ function redraw(focus = '') {
 function showPage({ takeFocus = false } = {}) {
   const previous = current;
   current = parseRoute();
-  if (audioObjectUrl && (current.page !== previous.page || current.id !== previous.id)) {
+  const changed = current.page !== previous.page || current.id !== previous.id;
+  if (changed) stopMotion(main);
+  if (audioObjectUrl && changed) {
     main.querySelector('audio')?.pause();
     URL.revokeObjectURL(audioObjectUrl);
     audioObjectUrl = undefined;
   }
-  if (speechActive && (current.page !== previous.page || current.id !== previous.id)) stopSpeech();
+  if (speechActive && changed) stopSpeech();
   renderChrome();
   if (!corpus) return;
   if (current.page === 'lesson' && corpus.lesson.has(current.id) && !state.lessons[current.id] && current.id !== state.lastLesson) {
@@ -481,7 +500,10 @@ function showPage({ takeFocus = false } = {}) {
     persist();
   }
   redraw(takeFocus ? 'h1' : '');
-  if (takeFocus) window.scrollTo(0, 0);
+  if (takeFocus) {
+    window.scrollTo(0, 0);
+    if (changed) enter(main, routeEffect(previous, current));
+  }
 }
 
 function changeLibrary(view, topic = library.topic) {
@@ -578,6 +600,7 @@ function nextQuiz() {
   persist();
   redraw(session.finished ? '.result-panel' : '#question-title');
   window.scrollTo(0, 0);
+  enter(main.querySelector(session.finished ? '.result-panel' : '.question-block'), 'feedback');
 }
 
 function reviewTicket(id) {
@@ -613,6 +636,7 @@ const actions = {
     session.shown[session.ids[session.index]] = true;
     persist();
     redraw('.flash-answer');
+    enter(main.querySelector('.flash-answer'), 'feedback');
   },
   rate: id => applyRating(id === 'good'),
   'start-quiz': () => startQuiz(), 'fresh-quiz': id => startQuiz(Number(id), 'normal', true),
@@ -624,6 +648,24 @@ const actions = {
   },
   'practice-ticket': reviewTicket, chapter: seekChapter,
 };
+
+function releaseTab(event) {
+  if (!pressedTab || (event && pressedTab.pointer !== event.pointerId)) return;
+  delete pressedTab.tab.dataset.pressed;
+  pressedTab = undefined;
+}
+
+navigation.addEventListener('pointerdown', event => {
+  if (!event.isPrimary || event.pointerType === 'mouse' || event.button !== 0) return;
+  const tab = event.target.closest('.nav-item');
+  if (!tab) return;
+  releaseTab();
+  tab.dataset.pressed = 'true';
+  pressedTab = { tab, pointer: event.pointerId };
+});
+document.addEventListener('pointerup', releaseTab);
+document.addEventListener('pointercancel', releaseTab);
+window.addEventListener('blur', () => releaseTab());
 
 document.addEventListener('click', event => {
   const skip = event.target.closest('.skip-link');
