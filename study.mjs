@@ -17,12 +17,12 @@ export const SOURCE_TYPES = {
 };
 
 export async function loadCorpus() {
-  const packs = await Promise.all(['core', 'supplement', 'exam-plans', 'toolkit'].map(async name => {
+  const packs = await Promise.all(['core', 'supplement', 'exam-plans', 'toolkit', 'recall'].map(async name => {
     const response = await fetch(new URL(`./content/${name}.json`, import.meta.url));
     if (!response.ok) throw new Error(`Content unavailable: ${name}`);
     return response.json();
   }));
-  const corpus = Object.fromEntries(['sources', 'lessons', 'cards', 'questions', 'tickets', 'plans', 'terms', 'cases'].map(key => [
+  const corpus = Object.fromEntries(['sources', 'lessons', 'cards', 'questions', 'tickets', 'plans', 'terms', 'cases', 'recall'].map(key => [
     key, packs.flatMap(pack => pack[key] ?? []),
   ]));
   corpus.source = new Map(corpus.sources.map(item => [item.id, item]));
@@ -31,6 +31,7 @@ export async function loadCorpus() {
   corpus.question = new Map(corpus.questions.map(item => [item.id, item]));
   corpus.ticket = new Map(corpus.tickets.map(item => [item.id, item]));
   corpus.case = new Map(corpus.cases.map(item => [item.id, item]));
+  corpus.recallItem = new Map(corpus.recall.map(item => [item.id, item]));
   corpus.examPlan = new Map();
   for (const plan of corpus.plans) {
     const ticketPlans = corpus.examPlan.get(plan.ticketId) ?? [];
@@ -45,6 +46,7 @@ export function readProgress() {
     lessons: {}, bookmarks: [], reviews: {}, quiz: {}, sessions: {},
     days: {}, score: 0, lastLesson: '', settings: { platform: 'auto', transparency: true },
     daily: null, dailyDone: {}, casePicks: {}, oralNotes: {}, examSessions: {}, examResults: [],
+    recall: null, recallNotes: {}, recallPreference: '',
   };
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));

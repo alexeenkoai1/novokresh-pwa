@@ -5,9 +5,9 @@ import { fileURLToPath } from 'node:url';
 const project = await realpath(fileURLToPath(new URL('../', import.meta.url)));
 const destination = join(project, 'dist-telegram');
 const modules = new Map([
-  'app', 'study', 'display', 'prep', 'telegram', 'motion', 'swipe', 'icons',
+  'app', 'study', 'display', 'prep', 'recall', 'recall-engine', 'telegram', 'motion', 'swipe', 'icons',
 ].map(name => [`${name}.mjs`, `${name}.js`]));
-const shared = ['app.css', 'platform.css', 'prep.css', 'manifest.webmanifest'];
+const shared = ['app.css', 'platform.css', 'prep.css', 'recall.css', 'manifest.webmanifest'];
 const assetTypes = new Set(['.avif', '.gif', '.ico', '.jpeg', '.jpg', '.png', '.svg', '.webp', '.woff', '.woff2']);
 const notices = new Set(['Manrope-OFL.txt', 'MATERIAL-SYMBOLS-LICENSE.txt']);
 const sdk = 'https://telegram.org/js/telegram-web-app.js?65';

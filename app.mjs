@@ -7,6 +7,8 @@ import {
 } from './study.mjs';
 import { attr, bar, choices, empty, esc, itemCount, link, pageHeading, row, sectionHeading, sourceRef, topicName } from './display.mjs';
 import { casePage, casesPage, dailyHero, dailyPage, examPage, glossaryPage, glossaryResults, roadmapPage, ticketPlanMarkup } from './prep.mjs';
+import { createRecall, isRecallValid, rateRecall } from './recall-engine.mjs';
+import { recallHero, recallPage, recallTopics } from './recall.mjs';
 import { createTelegramContest } from './telegram.mjs';
 
 const main = document.querySelector('#main');
@@ -19,7 +21,7 @@ const library = { view: 'topics', topic: 'all', query: '' };
 const tabs = [
   ['home', 'Главная'], ['library', 'Материалы'], ['practice', 'Практика'], ['progress', 'Прогресс'],
 ];
-const tabFor = { lesson: 'library', source: 'library', audio: 'library', glossary: 'library', cards: 'practice', quiz: 'practice', tickets: 'practice', daily: 'home', roadmap: 'practice', case: 'practice', cases: 'practice', exam: 'practice', contest: 'practice' };
+const tabFor = { lesson: 'library', source: 'library', audio: 'library', glossary: 'library', cards: 'practice', quiz: 'practice', tickets: 'practice', daily: 'home', recall: 'home', roadmap: 'practice', case: 'practice', cases: 'practice', exam: 'practice', contest: 'practice' };
 const correctForms = ['верный ответ', 'верных ответа', 'верных ответов'];
 const dayForms = ['день', 'дня', 'дней'];
 const lessonForms = ['занятие', 'занятия', 'занятий'];
@@ -45,7 +47,7 @@ let examTimer;
 let materialBack = null;
 const materialBackLabels = {
   lesson: 'К уроку', glossary: 'К словарю', daily: 'К тренировке', exam: 'К репетиции',
-  case: 'К кейсу', quiz: 'К блицу', cards: 'К карточкам', tickets: 'К билету',
+  case: 'К кейсу', quiz: 'К блицу', cards: 'К карточкам', tickets: 'К билету', recall: 'К повтору',
 };
 
 const isInstalled = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
@@ -63,11 +65,12 @@ function parseRoute() {
 
 function routeDepth({ page, id }) {
   if (!tabFor[page]) return 0;
-  if (['source', 'audio', 'case'].includes(page) || (['tickets', 'exam', 'roadmap'].includes(page) && id)) return 2;
+  if (['source', 'audio', 'case'].includes(page) || (['tickets', 'exam', 'roadmap', 'recall'].includes(page) && id)) return 2;
   return 1;
 }
 
 function routeEffect(previous, next) {
+  if (next.page === 'recall') return 'tab';
   const depth = routeDepth(next);
   if (!depth && next.page !== tabFor[previous.page]) return 'tab';
   return depth < routeDepth(previous) ? 'back' : 'open';
@@ -155,13 +158,17 @@ function home() {
   const resume = lesson && lesson.id === state.lastLesson && !state.lessons[lesson.id];
   const quizResume = state.sessions.quiz && !state.sessions.quiz.finished;
   const today = dailyHero(state);
+  const recall = recallHero(corpus, state);
   return `${pageHeading(name, 'Государственное и муниципальное управление')}
-    <section class="hero daily-hero" aria-labelledby="hero-title">
+    <section class="hero recall-hero" aria-labelledby="hero-title">
       <img class="hero-art" src="./assets/notebook.webp" alt="" decoding="async" fetchpriority="high">
-      <div class="hero-body"><span class="hero-time">${icon('clock', { size: 17 })} ${esc(today.time)}</span><h2 id="hero-title">${esc(today.title)}</h2>
-      <p class="hero-detail">${esc(today.detail)}</p><a class="button primary hero-button" href="${today.href}">${esc(today.action)}${icon('arrow-right', { size: 20 })}</a></div>
+      <div class="hero-body"><span class="hero-time">${icon('clock', { size: 17 })} ${esc(recall.time)}</span><h2 id="hero-title">Вспомнить главное</h2>
+      <p class="hero-detail">${esc(recall.detail)}</p><button class="button primary hero-button" type="button" data-action="recall-start">${esc(recall.start)}${icon('arrow-right', { size: 20 })}</button></div>
     </section>
-    ${lesson ? `<div class="home-reading">${row({ href: link('lesson', lesson.id), symbol: 'book', title: lesson.title, detail: `${resume ? 'Продолжить чтение' : 'Занятие курса'} · ${lesson.minutes} мин` })}</div>` : ''}
+    <div class="recall-home-links">
+      ${row({ href: today.href, symbol: 'clock', title: 'Практика на сегодня', detail: today.time })}
+      ${lesson ? row({ href: link('lesson', lesson.id), symbol: 'book', title: lesson.title, detail: `${resume ? 'Продолжить чтение' : 'Занятие курса'} · ${lesson.minutes} мин` }) : ''}
+    </div>
     <section class="app-section" aria-labelledby="modes-title"><div class="section-heading"><h2 id="modes-title">Быстрые режимы</h2></div>
       <div class="mode-grid">${fastTile('start-quiz', 'bolt', 'Блиц', quizResume ? 'Продолжить' : '5 вопросов', 'lime')}${fastTile('start-cards', 'layers', 'Карточки', reviewLabel('Вспомнить'), 'mint')}${fastTile('', 'list', 'Билеты', 'К экзамену', 'lavender', link('tickets'))}</div>
     </section>
@@ -277,9 +284,10 @@ function practicePage() {
   const quizResume = state.sessions.quiz && !state.sessions.quiz.finished;
   const cardResume = state.sessions.cards && !state.sessions.cards.finished;
   const today = dailyHero(state);
+  const recall = recallHero(corpus, state);
   const competition = row({ href: link('contest'), symbol: 'trophy', title: 'Соревнование в Telegram', detail: 'Раунд дня, рейтинг и вызов другу', color: 'amber' });
   return `${pageHeading('Практика', 'Вспомните главное перед парой или экзаменом')}
-    <div class="practice-today list-stack">${row({ href: link('daily'), symbol: 'clock', title: today.title, detail: today.time, color: 'lime' })}${contest.active() ? competition : ''}</div>
+    <div class="practice-today list-stack"><div class="recall-entry">${practiceOption('recall-start', 'bolt', 'Вспомнить главное', recall.time, 'lime')}</div>${row({ href: link('daily'), symbol: 'clock', title: today.title, detail: today.time, color: 'mint' })}${contest.active() ? competition : ''}</div>
     <div class="practice-grid"><section class="practice-block"><div class="practice-intro"><span class="mode-icon lime">${icon('bolt')}</span><h2>Блиц</h2><p>Выберите ответ и сразу проверьте себя.</p></div>
     <div class="list-stack">${practiceOption('start-quiz', 'play', quizResume ? 'Продолжить блиц' : '5 вопросов', 'Короткий раунд в дороге', 'lime')}${practiceOption('fresh-quiz', 'list', '10 вопросов', 'Тренировка перед парой', 'mint', '10')}${mistakes ? practiceOption('mistakes', 'repeat', 'Повторить ошибки', itemCount(mistakes, questionForms), 'amber') : ''}</div></section>
     <section class="practice-block"><div class="practice-intro"><span class="mode-icon mint">${icon('layers')}</span><h2>Карточки</h2><p>Сначала ответьте по памяти, затем сверяйтесь.</p></div>
@@ -289,7 +297,7 @@ function practicePage() {
     ${row({ href: link('cases'), symbol: 'book', title: 'Мини-кейсы', detail: 'Применить теорию к ситуации' })}
     ${row({ href: link('tickets'), symbol: 'list', title: 'Билеты и планы', detail: `${corpus.tickets.length} билетов к экзамену`, color: 'lavender' })}
     ${row({ href: link('exam'), symbol: 'clock', title: 'Репетиция экзамена', detail: 'Таймер ответа и самопроверка', color: 'lavender' })}
-    </div></section>${contest.active() ? '' : `<section class="app-section">${sectionHeading('С друзьями')}<div class="list-stack">${competition}</div></section>`}`;
+    </div></section>`;
 }
 
 function startCards({ lessonId = '', topic = '', all = false, force = false } = {}) {
@@ -462,6 +470,7 @@ const pages = {
   practice: practicePage, cards: deckPage, quiz: quizPage,
   tickets: () => ticketPage(corpus.ticket.get(current.id)), progress: progressPage,
   daily: () => dailyPage(corpus, state), roadmap: () => roadmapPage(corpus, state, current.id),
+  recall: () => current.id === 'topics' ? recallTopics(corpus, state) : recallPage(corpus, state.recall),
   glossary: () => glossaryPage(corpus, glossaryQuery),
   cases: () => casesPage(corpus, state, current.id), case: () => casePage(corpus, state, corpus.case.get(current.id)),
   exam: () => current.id && !corpus.ticket.has(current.id) ? missing('Репетиция экзамена', 'exam') : examPage(corpus, state, corpus.ticket.get(current.id), examMinutes),
@@ -505,6 +514,10 @@ function showPage({ takeFocus = false } = {}) {
   if (current.page === 'daily') {
     const plan = todaySession(corpus, state);
     if (plan !== state.daily) { state.daily = plan; persist(); }
+  }
+  if (current.page === 'recall' && current.id !== 'topics' && !isRecallValid(corpus, state.recall)) {
+    state.recall = createRecall(corpus, state);
+    if (state.recall) persist();
   }
   if (current.page === 'lesson' && corpus.lesson.has(current.id) && !state.lessons[current.id] && current.id !== state.lastLesson) {
     state.lastLesson = current.id;
@@ -733,6 +746,48 @@ function examChecks(form) {
   return { score: checked.length, total: allowed.size, checked };
 }
 
+function beginRecall(requestedTopic) {
+  if (!requestedTopic && isRecallValid(corpus, state.recall) && !state.recall.finished) {
+    go('recall');
+    return;
+  }
+  const preference = state.recallPreference;
+  if (requestedTopic === 'auto') state.recallPreference = '';
+  else if (Object.hasOwn(TOPICS, requestedTopic)) state.recallPreference = requestedTopic;
+  const session = createRecall(corpus, state);
+  if (!session) {
+    state.recallPreference = preference;
+    go('recall', 'topics');
+    return;
+  }
+  state.recall = session;
+  persist();
+  if (location.hash === link('recall')) {
+    redraw('#recall-question');
+    window.scrollTo(0, 0);
+    enter(main.querySelector('.recall-card'), 'feedback');
+  } else go('recall');
+}
+
+function revealRecall(part) {
+  const session = state.recall;
+  if (!isRecallValid(corpus, session) || session.finished || session.shown || session[part]) return;
+  session[part] = true;
+  persist();
+  const target = part === 'hint' ? '#recall-hint' : '#recall-phrase';
+  redraw(target);
+  enter(main.querySelector(part === 'hint' ? target : '.recall-reveal'), 'feedback');
+  main.querySelector('.recall-actions')?.scrollIntoView({ block: 'nearest' });
+}
+
+function markRecall(id) {
+  if (!['good', 'again'].includes(id) || !rateRecall(corpus, state, id === 'good')) return;
+  persist();
+  redraw(state.recall.finished ? 'h1' : '#recall-question');
+  window.scrollTo(0, 0);
+  enter(main.querySelector(state.recall.finished ? '.recall-recap' : '.recall-card'), 'feedback');
+}
+
 const actions = {
   settings: () => renderDialog(), 'close-dialog': () => dialog.close(), install: installApp,
   'library-view': id => changeLibrary(id), topic: id => changeLibrary(library.view, id),
@@ -742,6 +797,8 @@ const actions = {
   'lesson-cards': lessonId => startCards({ lessonId, force: true }),
   'topic-cards': topic => startCards({ topic, force: true }),
   'topic-quiz': topic => startQuiz(5, 'normal', true, topic),
+  'recall-start': () => beginRecall(), 'recall-pick': beginRecall,
+  'recall-hint': () => revealRecall('hint'), 'recall-reveal': () => revealRecall('shown'), 'recall-rate': markRecall,
   'card-step': id => moveCard(Number(id), Number(id) > 0 ? '#card-next' : '#card-prev'),
   reveal: () => {
     const session = state.sessions.cards;

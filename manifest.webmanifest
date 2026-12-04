@@ -16,6 +16,7 @@
     {"src": "./assets/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
   ],
   "shortcuts": [
+    {"name": "Повтор перед парой", "short_name": "Перед парой", "url": "./#recall"},
     {"name": "Открыть практику", "short_name": "Практика", "url": "./#practice"},
     {"name": "Открыть материалы", "short_name": "Материалы", "url": "./#library"}
   ]
