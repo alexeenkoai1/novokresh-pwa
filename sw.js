@@ -1,6 +1,6 @@
 const scope = new URL(self.registration.scope);
 const prefix = `pered-paroy:${scope.pathname}:`;
-const cacheName = `${prefix}v3`;
+const cacheName = `${prefix}v4`;
 const appFiles = [
   'index.html', 'app.css', 'platform.css', 'prep.css', 'app.mjs', 'study.mjs', 'display.mjs', 'prep.mjs', 'telegram.mjs', 'icons.mjs', 'swipe.mjs', 'motion.mjs', 'manifest.webmanifest',
   'assets/manrope-500.woff2', 'assets/manrope-700.woff2', 'assets/manrope-800.woff2', 'assets/notebook.webp',

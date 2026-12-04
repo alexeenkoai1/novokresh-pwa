@@ -14,6 +14,9 @@
 | Материалы и чтение | [Список](design/library.webp), [занятие](design/lesson.webp) |
 | Экзаменационная практика | [Блиц](design/quiz.webp), [билет](design/ticket.webp) |
 | Прогресс | [История занятий](design/progress.webp) |
+| Ежедневная практика | [Главная с маршрутом](design/daily-home.webp), [кейс в коротком занятии](design/daily-case.webp) |
+| Репетиция экзамена | [Ответ с таймером](design/exam-rehearsal.webp) |
+| Telegram | [Ежедневный зачёт и вызов другу](design/telegram-contest.webp) |
 
 ## Рабочее приложение
 

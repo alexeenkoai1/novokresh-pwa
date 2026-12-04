@@ -277,8 +277,9 @@ function practicePage() {
   const quizResume = state.sessions.quiz && !state.sessions.quiz.finished;
   const cardResume = state.sessions.cards && !state.sessions.cards.finished;
   const today = dailyHero(state);
+  const competition = row({ href: link('contest'), symbol: 'trophy', title: 'Соревнование в Telegram', detail: 'Раунд дня, рейтинг и вызов другу', color: 'amber' });
   return `${pageHeading('Практика', 'Вспомните главное перед парой или экзаменом')}
-    <div class="practice-today">${row({ href: link('daily'), symbol: 'clock', title: today.title, detail: today.time, color: 'lime' })}</div>
+    <div class="practice-today list-stack">${row({ href: link('daily'), symbol: 'clock', title: today.title, detail: today.time, color: 'lime' })}${contest.active() ? competition : ''}</div>
     <div class="practice-grid"><section class="practice-block"><div class="practice-intro"><span class="mode-icon lime">${icon('bolt')}</span><h2>Блиц</h2><p>Выберите ответ и сразу проверьте себя.</p></div>
     <div class="list-stack">${practiceOption('start-quiz', 'play', quizResume ? 'Продолжить блиц' : '5 вопросов', 'Короткий раунд в дороге', 'lime')}${practiceOption('fresh-quiz', 'list', '10 вопросов', 'Тренировка перед парой', 'mint', '10')}${mistakes ? practiceOption('mistakes', 'repeat', 'Повторить ошибки', itemCount(mistakes, questionForms), 'amber') : ''}</div></section>
     <section class="practice-block"><div class="practice-intro"><span class="mode-icon mint">${icon('layers')}</span><h2>Карточки</h2><p>Сначала ответьте по памяти, затем сверяйтесь.</p></div>
@@ -288,7 +289,7 @@ function practicePage() {
     ${row({ href: link('cases'), symbol: 'book', title: 'Мини-кейсы', detail: 'Применить теорию к ситуации' })}
     ${row({ href: link('tickets'), symbol: 'list', title: 'Билеты и планы', detail: `${corpus.tickets.length} билетов к экзамену`, color: 'lavender' })}
     ${row({ href: link('exam'), symbol: 'clock', title: 'Репетиция экзамена', detail: 'Таймер ответа и самопроверка', color: 'lavender' })}
-    </div></section><section class="app-section">${sectionHeading('С друзьями')}<div class="list-stack">${row({ href: link('contest'), symbol: 'trophy', title: 'Соревнование в Telegram', detail: 'Общий раунд и рейтинг', color: 'amber' })}</div></section>`;
+    </div></section>${contest.active() ? '' : `<section class="app-section">${sectionHeading('С друзьями')}<div class="list-stack">${competition}</div></section>`}`;
 }
 
 function startCards({ lessonId = '', topic = '', all = false, force = false } = {}) {
@@ -694,7 +695,7 @@ function syncExamClock() {
   clearInterval(examTimer);
   const attempt = current.page === 'exam' && state.examSessions[current.id];
   const clock = document.querySelector('#exam-clock');
-  if (attempt?.phase !== 'running' || !clock) return;
+  if (attempt?.phase !== 'running' || !Number.isFinite(attempt.endAt) || !clock) return;
   const update = () => {
     const remaining = timerSeconds(attempt.endAt);
     const text = clockText(remaining);
@@ -710,7 +711,7 @@ function syncExamClock() {
 
 function startExam(id) {
   if (!corpus.ticket.has(id) || state.examSessions[id]) return;
-  state.examSessions[id] = { phase: 'running', endAt: Date.now() + examMinutes * 60_000, checked: [] };
+  state.examSessions[id] = { phase: 'running', endAt: examMinutes ? Date.now() + examMinutes * 60_000 : null, checked: [] };
   persist();
   redraw('#exam-clock');
 }
@@ -768,7 +769,7 @@ const actions = {
   'daily-rate': id => dailyRecall(id === 'good'), 'daily-answer': id => dailyAnswer(Number(id)), 'daily-next': advanceDaily,
   'case-answer': id => answerCase(Number(id)), 'retry-case': id => { delete state.casePicks[id]; persist(); redraw('#prep-prompt'); },
   'exam-random': () => { const ticket = corpus.tickets[Math.floor(Math.random() * corpus.tickets.length)]; if (ticket) go('exam', ticket.id); },
-  'exam-minutes': value => { if ([2, 4, 6].includes(Number(value))) { examMinutes = Number(value); redraw(pendingFocus); } },
+  'exam-minutes': value => { if ([0, 2, 4, 6].includes(Number(value))) { examMinutes = Number(value); redraw(pendingFocus); } },
   'exam-start': startExam, 'exam-review': reviewExam,
   'exam-restart': id => { delete state.examSessions[id]; persist(); redraw('[data-action="exam-start"]'); },
   ...contest.actions,

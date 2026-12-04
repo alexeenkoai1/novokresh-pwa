@@ -38,7 +38,7 @@ function recallView(corpus, session, step) {
   const question = oral ? item.exam.question : item.front;
   const reference = oral ? item.exam.ref ?? item.points[0]?.ref : item.ref;
   const answer = oral ? `<ol class="prep-outline">${item.exam.outline.map(text => `<li>${esc(text)}</li>`).join('')}</ol>` : `<p>${esc(item.back)}</p>`;
-  return `<article class="point recall-panel"><span class="lesson-meta">${oral ? 'Короткий ответ вслух' : 'Карточка'}</span><h2 id="prep-prompt" tabindex="-1">${esc(question)}</h2><p>${oral ? 'Сформулируйте ответ своими словами. Назовите главный тезис и объясните его на примере.' : 'Попробуйте вспомнить ответ перед сверкой.'}</p>
+  return `<article class="point recall-panel"><h2 id="prep-prompt" tabindex="-1">${esc(question)}</h2><p>${oral ? 'Сформулируйте ответ своими словами. Назовите главный тезис и объясните его на примере.' : 'Попробуйте вспомнить ответ перед сверкой.'}</p>
     ${open ? `<div class="prep-revealed" id="prep-feedback" tabindex="-1">${answer}${sourceRef(corpus, reference)}</div>` : ''}</article>
     <div class="action-row prep-actions">${open ? button(oral ? 'Нужна практика' : 'Ещё раз', 'daily-rate', 'again', true, 'repeat') + button(oral ? 'Могу объяснить' : 'Помню', 'daily-rate', 'good', false, 'check') : button(oral ? 'Сверить с планом' : 'Показать ответ', 'daily-reveal')}</div>`;
 }
@@ -89,7 +89,8 @@ function listCase(item, state) {
 
 export function casesPage(corpus, state, topic = '') {
   const items = topic ? corpus.cases.filter(item => item.topic === topic) : corpus.cases;
-  const heading = headline(topic ? 'roadmap' : 'practice', 'Мини-кейсы', topic ? topicName(topic) : 'Примените идеи курса к новой ситуации');
+  const heading = topic ? pageHeading('Мини-кейсы', topicName(topic), link('roadmap', topic), 'К теме')
+    : headline('practice', 'Мини-кейсы', 'Примените идеи курса к новой ситуации');
   return `<div class="reader">${heading}${items.length ? `<div class="list-stack">${items.map(item => listCase(item, state)).join('')}</div>` : empty('Кейсы не найдены', 'Откройте общий список кейсов.')}</div>`;
 }
 
@@ -146,9 +147,12 @@ export function examPage(corpus, state, ticket, minutes = 4) {
       }).join('')}</fieldset></section>`).join('')}</div><div class="action-row prep-actions"><button type="submit" class="button primary">Сохранить самооценку</button></div></form></div>`;
   }
   const running = attempt?.phase === 'running';
-  const clock = running ? timerSeconds(attempt.endAt) : minutes * 60;
-  return `<div class="session">${heading}<div class="point exam-time"><span role="timer" id="exam-clock" data-running="${Boolean(running)}">${clockText(clock)}</span><p id="exam-clock-label" role="status">${running ? clock ? 'Время на устный ответ' : 'Время вышло. Можно перейти к сверке.' : 'Время тренировки'}</p>
-    ${running ? '' : `<div class="filter-list" aria-label="Время тренировки">${[2, 4, 6].map(value => `<button type="button" class="filter-chip" data-action="exam-minutes" data-id="${value}" aria-pressed="${value === minutes}">${value} мин</button>`).join('')}</div>`}</div>
+  const timed = running ? Number.isFinite(attempt.endAt) : minutes > 0;
+  const clock = running && timed ? timerSeconds(attempt.endAt) : minutes * 60;
+  const timeLabel = !running ? 'Время тренировки' : !timed ? 'Говорите в своём темпе'
+    : clock ? 'Время на устный ответ' : 'Время вышло. Можно перейти к сверке.';
+  return `<div class="session">${heading}<div class="point exam-time"><span ${timed ? 'role="timer"' : ''} id="exam-clock">${timed ? clockText(clock) : 'Без таймера'}</span><p id="exam-clock-label" role="status">${timeLabel}</p>
+    ${running ? '' : `<div class="filter-list" aria-label="Время тренировки">${[0, 2, 4, 6].map(value => `<button type="button" class="filter-chip" data-action="exam-minutes" data-id="${value}" aria-pressed="${value === minutes}">${value ? `${value} мин` : 'Без таймера'}</button>`).join('')}</div>`}</div>
     <article class="point ticket-prompts"><h2>Вопросы билета</h2><ol>${ticket.prompts.map(text => `<li>${esc(text)}</li>`).join('')}</ol>${sourceRef(corpus, ticket.ref)}</article>
-    <div class="action-row prep-actions">${running ? button('Закончить и свериться', 'exam-review', ticket.id, false, 'check') : button('Запустить таймер', 'exam-start', ticket.id, false, 'play')}</div></div>`;
+    <div class="action-row prep-actions">${running ? button('Закончить и свериться', 'exam-review', ticket.id, false, 'check') : button(timed ? 'Запустить таймер' : 'Начать репетицию', 'exam-start', ticket.id, false, 'play')}</div></div>`;
 }
